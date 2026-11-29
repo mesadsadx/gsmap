@@ -8,7 +8,12 @@ web/markers.json
 
 # third-party data — not redistributed (see NOTICE)
 web/points.json
+web/groups.json
+web/icons/
 web/maps/*.webp
+
+# probe output (gsmap-live.py --vectors, one-off RE runs)
+vectors.log
 
 # large derived data — regenerate locally (see README "Большие данные")
 dump_index.sqlite
