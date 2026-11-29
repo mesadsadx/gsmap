@@ -17,6 +17,7 @@
     border-radius:9px;font-size:18px;line-height:1;cursor:pointer;backdrop-filter:blur(6px);
     display:flex;align-items:center;justify-content:center;user-select:none}
   .btn:hover{border-color:var(--accent);color:var(--accent)}
+  .btn.active{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
   .btn.wide{width:auto;padding:0 12px;height:34px;font-size:12px}
   #hud{top:12px;right:12px;text-align:right;background:var(--panel);border:1px solid var(--line);
     border-radius:9px;padding:9px 12px;backdrop-filter:blur(6px);min-width:190px}
@@ -108,6 +109,7 @@
   <button class="btn" id="zin"  title="Приблизить">+</button>
   <button class="btn" id="zout" title="Отдалить">−</button>
   <button class="btn" id="fit"  title="Вписать" style="font-size:13px">⌂</button>
+  <button class="btn wide" id="followbtn" title="Автоматически центрировать карту на игроке">следить</button>
   <button class="btn wide" id="calibbtn" title="Калибровка мира→карта">калибр</button>
   <button class="btn wide" id="diagbtn" title="Диагностика координат">диаг</button>
   <button class="btn wide" id="layerbtn" title="Слои и фильтры">слои</button>
@@ -198,7 +200,7 @@
 <script>
 "use strict";
 const MAP_SRC = "maps/teyvat_7.2.webp";
-const POLL_MS = 200;               // 5 Гц: игрок успевает пройти 0.3 ед. между тиками
+const POLL_MS = 100;               // 10 Гц: чаще обновляем позицию и живые сущности
 
 const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
@@ -206,6 +208,7 @@ const $ = id => document.getElementById(id);
 
 let img = null, IW = 0, IH = 0;
 let view = { s: 0.1, ox: 0, oy: 0 };
+let followPlayer = false;
 let dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
 let markers = [];
 let player = null;
@@ -272,6 +275,19 @@ function zoomAt(sx, sy, factor){
   view.ox = sx - before.x * view.s;
   view.oy = sy - before.y * view.s;
   draw();
+}
+
+function centerOnPlayer(){
+  if(!followPlayer || !player) return;
+  view.ox = innerWidth / 2 - player.px * view.s;
+  view.oy = innerHeight / 2 - player.py * view.s;
+}
+
+function setFollowPlayer(on){
+  followPlayer = !!on;
+  const b = $(\"followbtn\");
+  if(b){ b.classList.toggle(\"active\", followPlayer); b.textContent = followPlayer ? \"слежение: вкл\" : \"следить\"; }
+  if(followPlayer){ centerOnPlayer(); draw(); }
 }
 
 function worldToPixel(wx, wz){
@@ -389,6 +405,7 @@ function spriteFor(lid, size){
 // ---- input ----
 let dragging=false, lx=0, ly=0, moved=false;
 cv.addEventListener("pointerdown", e=>{
+  if(followPlayer) setFollowPlayer(false); // ручная панорама передаёт управление пользователю
   dragging=true; moved=false; lx=e.clientX; ly=e.clientY;
   cv.classList.add("drag"); cv.setPointerCapture(e.pointerId);
 });
@@ -417,7 +434,8 @@ cv.addEventListener("wheel", e=>{
 
 $("zin").onclick  = ()=> zoomAt(innerWidth/2, innerHeight/2, 1.4);
 $("zout").onclick = ()=> zoomAt(innerWidth/2, innerHeight/2, 1/1.4);
-$("fit").onclick  = fit;
+$("fit").onclick  = ()=>{ setFollowPlayer(false); fit(); };
+$("followbtn").onclick = ()=> setFollowPlayer(!followPlayer);
 
 // keyboard
 window.addEventListener("keydown", e=>{
@@ -471,7 +489,7 @@ function renderStatic(){
   if(!bounds){ ptsShown = 0; return; }
   const dec = view.s < 0.35 ? 4 : view.s < 0.5 ? 2 : 1;
   const useIcons = view.s >= ICON_MIN_S;
-  const isz = view.s >= 1.2 ? 26 : view.s >= 0.9 ? 22 : 18;
+  const isz = view.s >= 1.2 ? 34 : view.s >= 0.9 ? 30 : view.s >= 0.45 ? 24 : 20;
   let n = 0;
 
   forEachVisiblePoint(bounds, p => {
@@ -488,9 +506,12 @@ function renderStatic(){
     if(sp.x < -16 || sp.y < -16 || sp.x > innerWidth + 16 || sp.y > innerHeight + 16) return;
     const spr = (useIcons && !done) ? spriteFor(p.cat, isz) : null;
     if(spr){
-      g.globalAlpha = 0.95;
-      g.drawImage(spr, sp.x - isz/2, sp.y - isz/2, isz, isz);
+      // Контрастная подложка и увеличенная иконка — меньше сливается с текстурой карты.
+      g.beginPath(); g.arc(sp.x, sp.y, isz * 0.58, 0, Math.PI * 2);
+      g.fillStyle = "rgba(8,11,14,.62)"; g.fill();
+      g.strokeStyle = "rgba(255,255,255,.28)"; g.lineWidth = 1; g.stroke();
       g.globalAlpha = 1;
+      g.drawImage(spr, sp.x - isz/2, sp.y - isz/2, isz, isz);
     } else {
       g.beginPath();
       g.arc(sp.x, sp.y, done ? 1.6 : (view.s > 0.4 ? 2.4 : 1.6), 0, Math.PI*2);
@@ -568,7 +589,7 @@ function pinsKeyNow(){
 }
 
 function pinIconSize(){
-  return view.s >= 1.6 ? 30 : view.s >= 1.1 ? 26 : view.s >= 0.7 ? 22 : view.s >= 0.35 ? 20 : 18;
+  return view.s >= 1.6 ? 40 : view.s >= 1.1 ? 36 : view.s >= 0.7 ? 32 : view.s >= 0.45 ? 26 : 22;
 }
 
 function renderPins(){
@@ -764,8 +785,8 @@ function draw(){
     ctx.globalAlpha = mFresh ? 1 : 0.4;
     const im = (view.s >= ICON_MIN_S && m.icon != null) ? iconFor(m.icon) : null;
     if(im){
-      ctx.drawImage(im, sp.x - 10, sp.y - 10, 20, 20);
-      ctx.beginPath(); ctx.arc(sp.x, sp.y, 11, 0, Math.PI*2);
+      ctx.drawImage(im, sp.x - 13, sp.y - 13, 26, 26);
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, 14, 0, Math.PI*2);
       ctx.strokeStyle = "rgba(255,90,90,.75)"; ctx.lineWidth = 1.6; ctx.stroke();
     } else {
       ctx.beginPath();
@@ -1107,7 +1128,7 @@ function catColor(cat){
   return `hsl(${h} 60% 62%)`;
 }
 
-const ICON_MIN_S = 0.7;              // ниже этого зума иконки не грузим — точки
+const ICON_MIN_S = 0.45;             // иконки читаемы уже на среднем зуме
 const OVERVIEW_S = 0.2;              // ниже — рисуем из готового обзорного битмапа
 const OSCALE = 0.1;                  // масштаб обзорного битмапа (11264×9728 → 1126×973)
 const COLLECT_KEY = "gsmap.collected.v1";
@@ -1443,7 +1464,7 @@ async function pollPlayer(){
         let px, py;
         if(typeof p.px === "number"){ px=p.px; py=p.py; }
         else if(transform){ const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; } }
-        if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; }
+        if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; centerOnPlayer(); }
       }
     }
   }catch(e){ fetched = false; }
