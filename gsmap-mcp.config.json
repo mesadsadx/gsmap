@@ -1,0 +1,22 @@
+{
+  "_notes": {
+    "offsets_verified_7_2_0": "pos 0x354, rot 0x36C, tf_a 0x100, tf_b 0x240",
+    "player_ptr": "FILL: live ptr to local avatar entity (from scan/watch) - or use player_chain",
+    "player_chain": "FILL: {\"rva\":\"0x...\",\"offsets\":[\"0x...\"]} static chain to avatar",
+    "avatar_array_ptr": "FILL: ptr to Il2CppArray<AvatarData*> once PlayerDataManager resolved",
+    "avatar_id_offset": "FILL: field offset of avatar id within AvatarData",
+    "avatar_name_offset": "FILL: field offset of name (Il2CppString*) within AvatarData",
+    "avatar_level_offset": "FILL: field offset of level (int32) within AvatarData",
+    "exploration_array_ptr": "FILL: ptr to float[] of region exploration percent",
+    "exploration_regions": "region display names, index-aligned with the array"
+  },
+  "offsets": { "pos": "0x354", "rot": "0x36C", "tf_a": "0x100", "tf_b": "0x240" },
+  "player_ptr": null,
+  "player_chain": null,
+  "avatar_array_ptr": null,
+  "avatar_id_offset": null,
+  "avatar_name_offset": null,
+  "avatar_level_offset": null,
+  "exploration_array_ptr": null,
+  "exploration_regions": []
+}
