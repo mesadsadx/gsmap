@@ -33,6 +33,25 @@ class BridgeTests(unittest.TestCase):
                                     pathlib.Path(directory), lambda _: False)
             self.assertIn("DECLINED", result)
 
+    def test_patch_rejects_escape_and_new_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "ok.py").write_text("a=1\n", encoding="utf-8")
+            good = "diff --git a/ok.py b/ok.py\n--- a/ok.py\n+++ b/ok.py\n@@ -1 +1 @@\n-a=1\n+a=2\n"
+            self.assertEqual(bridge.patch_paths(root, good), ["ok.py"])
+            bad = "diff --git a/../oops b/../oops\n--- a/../oops\n+++ b/../oops\n"
+            with self.assertRaises(ValueError):
+                bridge.patch_paths(root, bad)
+            new_file = "diff --git a/new.py b/new.py\nnew file mode 100644\n"
+            with self.assertRaises(ValueError):
+                bridge.patch_paths(root, new_file)
+
+    def test_diagnostic_requires_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = bridge.perform({"action": "run_diagnostic"},
+                                    pathlib.Path(directory), lambda _: False)
+            self.assertIn("DECLINED", result)
+
 
 if __name__ == "__main__":
     unittest.main()

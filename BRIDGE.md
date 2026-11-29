@@ -34,10 +34,22 @@ Supported automatic actions: `git_status`, `git_diff_stat`, `git_log`,
 `read_file` (with `path` relative to the project, max 60 KB). Read requests
 cannot escape the checkout or read obvious credentials/dotfiles.
 
-`run_tests` requires typing `YES` locally. No command string is accepted,
-and the bridge does not auto-apply patches, run arbitrary shell commands,
-or change branches. The result is posted as an Issue comment, then the Issue
+`run_tests`, `run_diagnostic` (a fixed 12-second `probe_vectors.py` sample),
+and `apply_patch` require typing `YES` locally. The patch action accepts an
+ordinary unified Git diff modifying existing project files only; it verifies
+the patch with `git apply --check` before asking for approval. It does not
+accept executable command strings or automatically run arbitrary shell
+commands or change branches. The result is posted as an Issue comment, then the Issue
 is closed. Only issues opened by the configured repository owner are handled.
+
+Example approved task (run only after inspecting the action in your terminal):
+
+```json
+{"version":1,"action":"run_diagnostic"}
+```
+
+After updating the bridge code, restart the running Python process manually;
+it does not hot-reload itself.
 
 Do not put personal data, credentials, or sensitive diagnostics into tasks or
 project files you intend to read through the bridge; results are stored in the

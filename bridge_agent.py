@@ -7,7 +7,6 @@ are accepted; code execution / mutations require confirmation on this PC.
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,13 +17,14 @@ MAX_OUTPUT = 40_000
 MAX_FILE = 60_000
 TASK_LABEL = "gsmap-bridge"
 READ_ACTIONS = {"git_status", "git_diff_stat", "git_log", "read_file"}
-APPROVAL_ACTIONS = {"run_tests"}
+APPROVAL_ACTIONS = {"run_tests", "run_diagnostic", "apply_patch"}
 DENY_PARTS = {".git", ".env", ".ssh", "secrets", "credentials", "auth.json"}
 
 
-def command(argv, cwd=None, timeout=20):
+def command(argv, cwd=None, timeout=20, stdin=None):
     proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout)
+                          encoding="utf-8", errors="replace", timeout=timeout,
+                          input=stdin)
     output = (proc.stdout + ("\n" + proc.stderr if proc.stderr else ""))[:MAX_OUTPUT]
     return proc.returncode, output
 
@@ -54,10 +54,42 @@ def safe_file(root, name):
     return target
 
 
+def patch_paths(root, patch_text):
+    """Allow only modifications to existing, ordinary project files."""
+    if not isinstance(patch_text, str) or not 1 <= len(patch_text) <= 24_000:
+        raise ValueError("Patch must be 1..24000 characters")
+    if "\x00" in patch_text or "GIT binary patch" in patch_text:
+        raise ValueError("Binary patches are forbidden")
+    paths = []
+    for line in patch_text.splitlines():
+        if line.startswith(("rename ", "copy ", "new file mode", "deleted file mode",
+                            "old mode", "new mode", "Binary files ")):
+            raise ValueError("Rename, deletion and mode changes are forbidden")
+        if line.startswith("diff --git "):
+            match = re.fullmatch(r"diff --git a/([^\s]+) b/([^\s]+)", line)
+            if not match or match.group(1) != match.group(2):
+                raise ValueError("Only same-path modifications are supported")
+            relative = match.group(1)
+            safe_file(root, relative)
+            paths.append(relative)
+        if line.startswith(("--- ", "+++ ")) and line[4:] == "/dev/null":
+            raise ValueError("File creation/deletion is not supported")
+    if not paths:
+        raise ValueError("No diff --git headers")
+    return paths
+
+
 def perform(task, root, approve):
     action = task.get("action")
     if action not in READ_ACTIONS | APPROVAL_ACTIONS:
         raise ValueError("Action not allowed")
+    if action == "apply_patch":
+        changed_paths = patch_paths(root, task.get("patch"))
+        rc, output = command(["git", "apply", "--check", "-"], cwd=root,
+                             stdin=task["patch"])
+        if rc:
+            return f"Patch did not pass git apply --check: {output}"
+        task = dict(task, changed_paths=changed_paths)
     if action in APPROVAL_ACTIONS and not approve(task):
         return "DECLINED locally; nothing executed"
     if action == "git_status":
@@ -69,6 +101,13 @@ def perform(task, root, approve):
     elif action == "read_file":
         path = safe_file(root, task.get("path"))
         return path.read_text(encoding="utf-8", errors="replace")[:MAX_OUTPUT]
+    elif action == "apply_patch":
+        rc, output = command(["git", "apply", "-"], cwd=root, stdin=task["patch"])
+        return f"exit={rc} changed={task['changed_paths']}\n{output}"
+    elif action == "run_diagnostic":
+        script = safe_file(root, "probe_vectors.py")
+        rc, output = command([sys.executable, str(script), "--samples", "12",
+                              "--interval", "1"], cwd=root, timeout=60)
     else:
         # Running project tests executes local code and is never automatic.
         rc, output = command([sys.executable, "-m", "unittest", "discover", "-s",
@@ -78,7 +117,10 @@ def perform(task, root, approve):
 
 def terminal_approval(task):
     print(f"\nAPPROVAL REQUIRED: {task.get('action')} (GitHub issue task)")
-    print("Project tests can execute arbitrary code from your checkout.")
+    if task["action"] == "apply_patch":
+        print("Files to modify:", ", ".join(task["changed_paths"]))
+    else:
+        print("Running project Python code may execute other code from your checkout.")
     return input("Allow once? Type YES: ").strip() == "YES"
 
 
@@ -96,7 +138,7 @@ def poll(repo, root, owner):
             task = json.loads(body)
             if not isinstance(task, dict) or task.get("version") != 1:
                 raise ValueError("Expected JSON object with version=1")
-            if set(task) - {"version", "action", "path"}:
+            if set(task) - {"version", "action", "path", "patch"}:
                 raise ValueError("Unrecognized task keys")
             result = perform(task, root, terminal_approval)
         except Exception as exc:
@@ -127,7 +169,8 @@ def main():
     owner = args.repo.split("/", 1)[0]
     print(f"Bridge running. Private queue={args.repo}, project={root}, poll={args.interval}s")
     print("Automatic: git_status, git_diff_stat, git_log, read_file (max 60 KB).")
-    print("Confirmation: run_tests. No arbitrary shell command endpoint.")
+    print("Confirmation: run_tests, run_diagnostic, apply_patch.")
+    print("No arbitrary shell command endpoint.")
     try:
         while True:
             try:
