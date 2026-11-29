@@ -285,8 +285,8 @@ function centerOnPlayer(){
 
 function setFollowPlayer(on){
   followPlayer = !!on;
-  const b = $(\"followbtn\");
-  if(b){ b.classList.toggle(\"active\", followPlayer); b.textContent = followPlayer ? \"слежение: вкл\" : \"следить\"; }
+  const b = $("followbtn");
+  if(b){ b.classList.toggle("active", followPlayer); b.textContent = followPlayer ? "слежение: вкл" : "следить"; }
   if(followPlayer){ centerOnPlayer(); draw(); }
 }
 
