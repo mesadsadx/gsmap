@@ -32,12 +32,19 @@ def snapshot(mem):
     if not mgr:
         return None
     player_ptr = mem.u64(mgr + live.OFF_PLAYER)
+    # Assembly-CSharp.txt (7.2.0): LFEMMJADHPE+0x120 is another
+    # GCGEJOPPGAE reference. Its meaning has NOT yet been established.
+    alternate_ptr = mem.u64(mgr + 0x120)
     entities_ptr = mem.u64(mgr + live.OFF_ENTITIES)
     entities = mem.list_of(entities_ptr) if entities_ptr else []
     pos = mem.f3(player_ptr + live.ENT_POS) if player_ptr else None
     if not live.valid_pos(pos):
         pos = None
     player_cid = mem.u32(player_ptr + live.ENT_CONFIGID) if player_ptr else None
+    alternate_pos = mem.f3(alternate_ptr + live.ENT_POS) if alternate_ptr else None
+    if not live.valid_pos(alternate_pos):
+        alternate_pos = None
+    alternate_cid = mem.u32(alternate_ptr + live.ENT_CONFIGID) if alternate_ptr else None
     positions = []
     tracked = {}
     for ptr in entities:
@@ -54,6 +61,8 @@ def snapshot(mem):
     return {
         "manager": mgr, "player_ptr": player_ptr, "player_cid": player_cid,
         "player_pos": pos, "in_list": player_ptr in entities,
+        "alternate_ptr": alternate_ptr, "alternate_pos": alternate_pos,
+        "alternate_cid": alternate_cid, "alternate_in_list": alternate_ptr in entities,
         "entity_count": len(entities), "nearest": nearest, "tracked": tracked,
     }
 
@@ -121,6 +130,15 @@ def main():
                     f"pos={fmt_pos(pos)} {change} "
                     f"entities={current['entity_count']}", flush=True,
                 )
+                alt_old = previous["alternate_pos"] if previous else None
+                alt_pos = current["alternate_pos"]
+                alt_delta = math.dist(alt_pos, alt_old) if alt_pos and alt_old else None
+                print(f"    manager+0x120={fmt_ptr(current['alternate_ptr'])} "
+                      f"cid={current['alternate_cid']} "
+                      f"in_entity_list={current['alternate_in_list']} "
+                      f"pos={fmt_pos(alt_pos)} "
+                      f"delta={f'{alt_delta:.2f}m' if alt_delta is not None else 'unknown'}",
+                      flush=True)
                 for dist, ptr, entity_pos in current["nearest"]:
                     print(f"    entity={fmt_ptr(ptr)} distance={dist:.1f}m "
                           f"pos={fmt_pos(entity_pos)}", flush=True)
