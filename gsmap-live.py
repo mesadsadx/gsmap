@@ -156,12 +156,17 @@ def classify(cid):
 
 
 def yaw_from_quat(q):
-    if not q:
+    if not q or not all(math.isfinite(v) for v in q):
         return None
     x, y, z, w = q
     # Unity: yaw about +Y
     return math.degrees(math.atan2(2.0 * (w * y + x * z),
                                    1.0 - 2.0 * (y * y + z * z)))
+
+
+def valid_pos(p):
+    """Reject unreadable/corrupt vectors, not stationary players."""
+    return p is not None and all(math.isfinite(v) and abs(v) < 1_000_000 for v in p)
 
 
 def read_world(m):
@@ -182,7 +187,7 @@ def read_world(m):
     if p_ent:
         p = m.f3(p_ent + ENT_POS)
         q = m.f4(p_ent + ENT_ROT)
-        if p:
+        if valid_pos(p):
             player = {
                 "wx": round(p[0], 2),
                 "wy": round(p[1], 2),
@@ -197,7 +202,7 @@ def read_world(m):
             continue
         p = m.f3(e + ENT_POS)
         cid = m.u32(e + ENT_CONFIGID)
-        if not p or not cid:
+        if not valid_pos(p) or not cid:
             continue
         if abs(p[0]) < 0.01 and abs(p[1]) < 0.01 and abs(p[2]) < 0.01:
             continue
@@ -230,6 +235,7 @@ def now_ms():
 def write_heartbeat(status):
     write_json("player.json", {"wx": None, "wy": None, "wz": None, "yaw": None,
                                "ts": now_ms(), "status": status})
+    write_json("markers.json", {"ts": now_ms(), "markers": []})
 
 
 def open_game(prefer=None):
@@ -254,8 +260,9 @@ def tick(m):
     w = read_world(m)
     ts = now_ms()
     if not w:
-        write_json("player.json", {"wx": None, "wz": None, "yaw": None, "ts": ts,
+        write_json("player.json", {"wx": None, "wy": None, "wz": None, "yaw": None, "ts": ts,
                                    "status": "no_world"})
+        write_json("markers.json", {"ts": ts, "markers": []})
         return False
     p = w["player"]
     write_json("player.json", {
