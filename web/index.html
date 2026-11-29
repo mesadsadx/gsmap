@@ -983,16 +983,31 @@ function updateNear(){
   // на устаревших данных состояние не двигаем: «нет ответа» != «объекта нет»
   const fresh = isFresh(markersTs) && isFresh(playerTs) && playerStatus === "ok";
   const now = Date.now();
+  // Считаем локальную активность мира: без неё отсутствие gadget может
+  // означать выгруженную область, а не открытый сундук.
+  let nearbyLive = 0;
+  if(fresh) for(const m of markers){
+    if(typeof m.wx !== "number" || typeof m.wz !== "number") continue;
+    const dx = m.wx - pw.wx, dz = m.wz - pw.wz;
+    if(dx*dx + dz*dz <= 40*40) nearbyLive++;
+  }
   let touched = false;
   for(const c of cand){
     const id = c.p.id;
     if(id == null){ continue; }
     let rec = obs[id] || null;
     if(fresh){
-      const m = GSLogic.findMatch(c.p, groupOf(c.p.cat), markers, rec, pw);
+      const group = groupOf(c.p.cat);
+      const m = GSLogic.findMatch(c.p, group, markers, rec, pw);
       const next = GSLogic.observe(rec, !!m, m ? m.wy : null);
+      // Для обычных сундуков: если подошли почти вплотную, область явно
+      // активна, но gadget нет — накапливаем отдельное доказательство визита.
+      if(group === "Chests" && c.d <= GSLogic.CFG.chestVisitR && !m && nearbyLive >= GSLogic.CFG.chestMinNearby)
+        next.visitMiss = (rec && rec.visitMiss || 0) + 1;
+      else
+        next.visitMiss = 0;
       next.t = now;
-      if(!sameRec(rec, next)){ obs[id] = next; touched = true; }
+      if(!sameRec(rec, next) || (rec && rec.visitMiss) !== next.visitMiss){ obs[id] = next; touched = true; }
       rec = next;
     }
     c.rec = rec;
@@ -1000,12 +1015,16 @@ function updateNear(){
   }
   if(touched) queueObsSave();
 
-  // автоотметка: видели раньше, стабильно нет, стоим вплотную, группа собираемая
+  // Автоотметка: обычный переход «видели -> исчез» или подтверждённый
+  // визит вплотную в активной области для сундука, который ридер не видел.
   let marked = false;
   if(fresh) for(const c of cand){
     const id = c.p.id;
     if(id == null || collected.has(id)) continue;
-    if(!GSLogic.canAutoCollect(c.rec, c.d, groupOf(c.p.cat))) continue;
+    const group = groupOf(c.p.cat);
+    const gone = GSLogic.canAutoCollect(c.rec, c.d, group);
+    const visitedChest = GSLogic.canAutoVisitChest(c.rec, c.d, group, nearbyLive);
+    if(!gone && !visitedChest) continue;
     collected.add(id);
     marked = true;
   }
