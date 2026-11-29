@@ -46,6 +46,9 @@
     confirmTicks: 3,    // столько тиков подряд состояние должно подтвердиться
     autoR: 3.5,         // ресурсы/сундуки: вплотную к точке
     enemyAutoR: 24.0,   // враги: после боя игрок не обязан стоять точно на спавне
+    chestVisitR: 4.0,   // сундук: игрок подошёл вплотную, но gadget не обнаружен
+    chestVisitTicks: 8, // отсутствие подтверждено 8 свежими тиками
+    chestMinNearby: 3,  // рядом должны читаться другие живые сущности
     autoTicks: 4,       // столько тиков «нет» подряд — и объект считается подобранным
     maxRecords: 5000,   // сколько наблюдений держим в localStorage
   };
@@ -120,6 +123,17 @@
     return dist <= radius;
   }
 
+  // Запасной путь для сундуков, которые ридер ни разу не увидел: игрок
+  // подошёл вплотную в загруженной области, рядом есть другие живые сущности,
+  // но сам gadget стабильно отсутствует. Это не срабатывает на дальних точках.
+  function canAutoVisitChest(rec, dist, group, nearbyLive, cfg) {
+    const C = cfg || CFG;
+    if (group !== "Chests" || !rec) return false;
+    if (dist > C.chestVisitR) return false;
+    if ((rec.visitMiss || 0) < C.chestVisitTicks) return false;
+    return nearbyLive >= C.chestMinNearby;
+  }
+
   function statusLabel(rec, collected, group) {
     if (collected) return group === "Enemies"
       ? { key: "defeated", text: "побеждён" }
@@ -168,6 +182,7 @@
     findMatch: findMatch,
     observe: observe,
     canAutoCollect: canAutoCollect,
+    canAutoVisitChest: canAutoVisitChest,
     statusLabel: statusLabel,
     yawVector: yawVector,
     screenDir: screenDir,
