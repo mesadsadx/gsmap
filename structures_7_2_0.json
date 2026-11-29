@@ -1,0 +1,117 @@
+{
+  "version": "7.2.0",
+  "module_base": "0x140000000",
+  "source": "Il2CppDumper Assembly-CSharp.txt (obfuscated names) + offline PE disasm of GenshinImpact.exe",
+  "confidence": "field offsets from metadata; verified_by entries proven by objdump of the getter RVA",
+
+  "BaseEntity": {
+    "class": "GCGEJOPPGAE",
+    "base": "",
+    "line": 2662495,
+    "fields": {
+      "list_EINOCLGFPCC": { "type": "List<EINOCLGFPCC>", "offset": "0x10" },
+      "gameObject":      { "type": "UnityEngine.GameObject", "offset": "0x28" },
+      "configHandle":    { "type": "MJOHGFLFIJC", "offset": "0x20" },
+      "position":        { "type": "Vector3", "offset": "0x354", "verified_by": "getter RVA 0x8D981C0 reads [this+0x354]/[this+0x35C]" },
+      "rotation":        { "type": "Quaternion", "offset": "0x36C" },
+      "transformA":      { "type": "Transform", "offset": "0x100", "verified_by": "getter RVA 0x8D8FCA0 = mov rax,[rcx+0x100]; ret" },
+      "transformB":      { "type": "Transform", "offset": "0x240", "verified_by": "getter RVA 0x8D989F0 = mov rax,[rcx+0x240]; ret" },
+      "candidate_uint_fields": { "note": "type==uint, no name; disassemble getters to map", "offsets": ["0x344","0x37C","0x3D4","0x3FC","0x420","0x458","0x484","0x488","0x48C","0x4C4","0x4DC"] }
+    }
+  },
+
+  "EntityConfigHandle": {
+    "class": "MJOHGFLFIJC",
+    "line": 1762065,
+    "fields": {
+      "obj0x10":   { "type": "BOCAGHDBMOP", "offset": "0x10" },
+      "backing":   { "type": "int",   "offset": "0x18" },
+      "float0x1c": { "type": "float", "offset": "0x1C" },
+      "configID":  { "type": "uint",  "offset": "0x20", "note": "candidate configID (PEELJBICEHE)" },
+      "float0x24": { "type": "float", "offset": "0x24" },
+      "bool0x28":  { "type": "bool",  "offset": "0x28" }
+    }
+  },
+
+  "HumanoidMove": {
+    "class": "VCHumanoidMove",
+    "base": "JBPHNKPGFLA",
+    "line": 1475622,
+    "note": "local player movement component; readable field names",
+    "fields": {
+      "footTrans":  { "type": "Transform", "offset": "0x700" },
+      "waistTrans": { "type": "Transform", "offset": "0x708" },
+      "kneeTrans":  { "type": "Transform", "offset": "0x710" },
+      "bip001":     { "type": "Transform", "offset": "0x718" },
+      "diveRot":    { "type": "Transform", "offset": "0x720" },
+      "avatarData": { "type": "LOPOKBINJOP", "offset": "0x728" },
+      "isJamedOverMonster":     { "type": "bool",  "offset": "0x730" },
+      "overrideMoveSpeedRatio": { "type": "float", "offset": "0x734" },
+      "lastLandVel":            { "type": "Vector3", "offset": "0x738" }
+    }
+  },
+
+  "AvatarRuntime": {
+    "class": "LOPOKBINJOP",
+    "base": "BIDHKJJOJKH",
+    "line": 2636765,
+    "note": "in-world avatar data object; reachable from VCHumanoidMove+0x728. Fields are name-obfuscated; level/config offsets need getter disasm.",
+    "sample_fields": {
+      "list_ValueTuple": { "type": "List<(uint,string,string)>", "offset": "0x40" },
+      "list_ulong_0x48": { "type": "List<ulong>", "offset": "0x48" },
+      "moveSyncTask":    { "type": "MoveSyncTask", "offset": "0x50" },
+      "dict_AEGLMBIBKNP_nmhkdgomkim": { "type": "Dictionary<ulong, NMHKDGOMKIM>", "offset": "0x1B0" },
+      "dict_uint_0x1C0": { "type": "Dictionary<uint, PPNPEKHLBKP>", "offset": "0x1C0" },
+      "uint_0x214":      { "type": "uint", "offset": "0x214" },
+      "uint_0x218":      { "type": "uint", "offset": "0x218" },
+      "uint_0x21C":      { "type": "uint", "offset": "0x21C" },
+      "uint_0x220":      { "type": "uint", "offset": "0x220" }
+    }
+  },
+
+  "EntityStatics": {
+    "note": "il2cpp static-field offsets (need class static base to resolve at runtime); found via dump",
+    "entityListManager": {
+      "class": "OKODMOODHGG",
+      "base": "NGCNFGNOPLC",
+      "line": 850479,
+      "static_list_GCGEJOPPGAE": { "type": "List<GCGEJOPPGAE>", "offset": "0x34F00" }
+    },
+    "localPlayerCandidate": {
+      "class": "JPFHEFINKFI",
+      "base": "NGCNFGNOPLC",
+      "line": 869350,
+      "static_entity": { "type": "GCGEJOPPGAE", "offset": "0x33C38" },
+      "static_string": { "type": "string", "offset": "0x33C30" }
+    }
+  },
+
+  "LuaEntitySnapshot": {
+    "class": "HKNCAFPJFCN",
+    "implements": "ILuaEntityInfo",
+    "line": 670950,
+    "properties": ["level(uint)","alias(string)","dropID(uint)","configID(uint)","scale(float)","sceneID(int)","euler(Vector3)","pos(Vector3)","roomID(uint)"],
+    "declared_field_offsets": {
+      "string_0x0": "0x0", "uint_0x8": "0x8", "uint_0xC": "0xC",
+      "vec3_0x10": "0x10", "vec3_0x1C": "0x1C", "uint_0x28": "0x28",
+      "float_0x2C": "0x2C", "int_0x30": "0x30", "uint_0x34": "0x34"
+    },
+    "caveat": "tiny getter RVAs (0x3770/0x3790/0xAAC0) resolve to shared stubs (read [rcx+0x18/0x1C/0x38]) that conflict with declared layout -> do not trust those RVAs for this struct; property->field mapping needs a non-shared caller."
+  },
+
+  "AccountData": {
+    "status": "UNRESOLVED",
+    "reason": "PlayerDataManager / owned-AvatarData are fully name-obfuscated; no readable property/field names and no direct static instance found in metadata. Character list / level / uid / worldLevel / exploration live here.",
+    "next_offline_targets": [
+      { "class": "MonoAvatarIcon", "method": "SetAvatarLevel", "rvas": ["0xF4501C0", "0xF44E2B0"], "goal": "avatar level field in LOPOKBINJOP" },
+      { "class": "MonoLevelMap", "method": "RefreshExploreDegree", "rva": "0xC3CE0E0", "goal": "exploration percent source" },
+      { "class": "MonoInLevelPlayerLevelPage", "goal": "player level source" },
+      { "class": "MonoPlayerLevelSurmountWidget", "goal": "world level source" }
+    ]
+  },
+
+  "tools": {
+    "dumpindex.py": "build|find|type|base over dump_index.sqlite (77936 types / 389850 fields / 49859 props / 655401 methods)",
+    "dis.py": "PE RVA->file offset + objdump disasm (offline, no process)"
+  }
+}
