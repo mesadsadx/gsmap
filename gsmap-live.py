@@ -206,6 +206,7 @@ def read_world(m):
         typ, color = classify(cid)
         markers.append({
             "wx": round(p[0], 2),
+            "wy": round(p[1], 2),
             "wz": round(p[2], 2),
             "configID": cid,
             "type": typ,

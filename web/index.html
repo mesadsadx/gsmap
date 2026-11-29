@@ -54,6 +54,18 @@
   #diagpanel td{padding:2px 3px;border-bottom:1px solid #222a33;vertical-align:top}
   #diagpanel td.num{white-space:nowrap;color:var(--fg)}
   #diagpanel td.dim{color:var(--dim)}
+  #layerpanel{top:12px;left:64px;width:320px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:10px 12px;backdrop-filter:blur(6px);display:none;
+    max-height:calc(100vh - 24px);overflow:auto}
+  #layerpanel.on{display:block}
+  #layerpanel h3{margin:0 0 6px;font-size:12px;color:var(--accent);font-weight:600}
+  #layerpanel .grp{margin:8px 0 0;font-size:11px}
+  #layerpanel .grp>b{color:var(--dim);font-weight:600;display:block;margin-bottom:3px}
+  #layerpanel label{display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;color:var(--fg);font-size:11px;cursor:pointer}
+  #layerpanel .cnt{color:var(--dim);font-size:10px}
+  #layerpanel button{border:1px solid var(--line);background:#0d1013;color:var(--fg);
+    border-radius:7px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer}
+  #layerpanel button:hover{border-color:var(--accent);color:var(--accent)}
 </style>
 </head>
 <body>
@@ -65,6 +77,7 @@
   <button class="btn" id="fit"  title="Вписать" style="font-size:13px">⌂</button>
   <button class="btn wide" id="calibbtn" title="Калибровка мира→карта">калибр</button>
   <button class="btn wide" id="diagbtn" title="Диагностика координат">диаг</button>
+  <button class="btn wide" id="layerbtn" title="Слои и фильтры">слои</button>
 </div>
 
 <div id="calibpanel" class="ui">
@@ -83,6 +96,24 @@
   <div class="coef" id="diagcoef">—</div>
   <div id="diagbody"><p style="margin:0;color:var(--dim);font-size:11px">нет данных</p></div>
   <div class="row2"><button id="diagcopy">копир в консоль</button></div>
+</div>
+
+<div id="layerpanel" class="ui">
+  <h3>Слои и фильтры</h3>
+  <div class="grp">
+    <label><input type="checkbox" id="l-showstatic" checked> статические точки <span class="cnt" id="l-ptscount">0</span></label>
+    <label><input type="checkbox" id="l-showlive" checked> живые сущности</label>
+    <label><input type="checkbox" id="l-showplayer" checked> игрок</label>
+  </div>
+  <div class="grp"><b>высота (z_level)</b><div id="l-zlvl"></div></div>
+  <div class="grp"><b>регион (area_id)</b><div id="l-area"></div></div>
+  <div class="grp"><b>категории</b>
+    <label><input type="checkbox" id="l-allcat" checked> все</label>
+    <span class="cnt" id="l-catnote">—</span>
+    <input id="l-catsearch" placeholder="поиск категории…" style="width:100%;margin:5px 0;background:#0d1013;border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:4px 6px;font:inherit;font-size:11px">
+    <div id="l-catlist" style="max-height:190px;overflow:auto"></div>
+  </div>
+  <div class="grp"><button id="l-clear">сбросить фильтры</button></div>
 </div>
 
 <div id="hud" class="ui">
@@ -115,6 +146,11 @@ let markers = [];
 let player = null;
 let transform = null;               // {a,b,c,d,e,f}: px=a*wx+b*wz+c ; py=d*wx+e*wz+f
 let baseTransform = null;           // transform.json как есть = "до калибровки"
+let points = [];                    // статические точки: {wx,wz,cat,area,zlvl,px,py}
+let showStatic = true, showLive = true, showPlayer = true;
+let filtAreas = null, filtZlvl = null;   // null = все
+let filtCats = null, labelNames = {};    // null = все категории
+let ptsShown = 0;
 let playerWorld = null;             // {wx,wz,yaw} как читает бэкенд
 let calib = { active:false, pts:[] }; // {wx,wz,px,py}
 let pointer = null;                 // screen coords
@@ -201,8 +237,28 @@ function draw(){
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
   }
-  // markers
-  for(const m of markers){
+  // static points (separate layer, under live markers)
+  if(showStatic && transform && points.length){
+    const dec = view.s < 0.08 ? 16 : view.s < 0.15 ? 8 : view.s < 0.3 ? 4 : view.s < 0.6 ? 2 : 1;
+    let i = 0, n = 0;
+    for(const p of points){
+      i++;
+      if(dec > 1 && (i % dec)) continue;
+      if(filtAreas && !filtAreas.has(p.area)) continue;
+      if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+      if(filtCats && !filtCats.has(p.cat)) continue;
+      const sp = imgToScreen(p.px, p.py);
+      if(sp.x < -8 || sp.y < -8 || sp.x > innerWidth+8 || sp.y > innerHeight+8) continue;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, view.s > 0.4 ? 2.4 : 1.6, 0, Math.PI*2);
+      ctx.fillStyle = p.color || catColor(p.cat);
+      ctx.globalAlpha = 0.7; ctx.fill(); ctx.globalAlpha = 1;
+      n++;
+    }
+    ptsShown = n;
+  }
+  // markers (live entities)
+  if(showLive) for(const m of markers){
     const sp = imgToScreen(m.px, m.py);
     if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
     ctx.beginPath();
@@ -217,7 +273,7 @@ function draw(){
     }
   }
   // player
-  if(player){
+  if(showPlayer && player){
     const sp = imgToScreen(player.px, player.py);
     // heading
     if(typeof player.yaw === "number"){
@@ -257,11 +313,121 @@ async function loadMarkers(){
       else if(typeof m.wx === "number" && transform){
         const p = worldToPixel(m.wx, m.wz); if(!p) continue; px=p.x; py=p.y;
       } else continue;
-      markers.push({ px, py, wx:m.wx, wz:m.wz, type:m.type, label:m.label, color:m.color });
+      markers.push({ px, py, wx:m.wx, wy:m.wy, wz:m.wz, type:m.type, label:m.label, color:m.color });
     }
     draw();
   }catch(e){ /* no markers yet */ }
 }
+
+// ---- static points layer (separate from live entities) ----
+function catColor(cat){
+  const h = (Math.abs(cat|0) * 47) % 360;
+  return `hsl(${h} 60% 62%)`;
+}
+
+async function loadPoints(){
+  try{
+    const r = await fetch("points.json", {cache:"no-store"});
+    if(!r.ok) throw 0;
+    const raw = await r.json();
+    const arr = Array.isArray(raw) ? raw : (raw.points || []);
+    labelNames = (!Array.isArray(raw) && raw.labels) ? raw.labels : {};
+    points = [];
+    for(const p of arr){
+      if(typeof p.wx !== "number" || typeof p.wz !== "number") continue;
+      points.push({
+        wx: p.wx, wz: p.wz,
+        cat: (p.l ?? p.label_id ?? p.cat ?? 0),
+        area: (p.a ?? p.area_id ?? p.area ?? 0),
+        zlvl: (p.z ?? p.z_level ?? p.zlvl ?? 0),
+        color: p.color,
+      });
+    }
+    projectPoints();
+    populateFilters();
+    $("l-ptscount").textContent = points.length;
+    const nc = new Set(points.map(p=>p.cat)).size;
+    $("l-catnote").textContent = `${nc} кат.`;
+    draw();
+  }catch(e){ points = []; $("l-ptscount").textContent = "0 (нет points.json)"; }
+}
+
+function projectPoints(){
+  if(!transform) return;
+  for(const p of points){ const q = worldToPixel(p.wx, p.wz); if(!q) continue; p.px = q.x; p.py = q.y; }
+}
+
+function populateFilters(){
+  const areas = [...new Set(points.map(p=>p.area))].sort((a,b)=>a-b);
+  const zl = [...new Set(points.map(p=>p.zlvl))].sort((a,b)=>a-b);
+  $("l-area").innerHTML = areas.map(a=>`<label><input type="checkbox" data-area="${a}" checked> ${a}</label>`).join("");
+  $("l-zlvl").innerHTML = zl.map(z=>`<label><input type="checkbox" data-zlvl="${z}" checked> ${z}</label>`).join("");
+  $("l-area").querySelectorAll("input").forEach(el=>el.onchange=readFilters);
+  $("l-zlvl").querySelectorAll("input").forEach(el=>el.onchange=readFilters);
+  buildCatList($("l-catsearch").value || "");
+}
+
+function buildCatList(search){
+  const counts = new Map();
+  for(const p of points) counts.set(p.cat, (counts.get(p.cat)||0)+1);
+  let cats = [...counts.entries()].sort((a,b)=>b[1]-a[1]);
+  if(search){
+    const q = search.toLowerCase();
+    cats = cats.filter(([id])=> (labelNames[id]||("#"+id)).toLowerCase().includes(q));
+  }
+  cats = cats.slice(0, 80);
+  $("l-catlist").innerHTML = cats.map(([id,c])=>{
+    const on = filtCats ? filtCats.has(id) : true;
+    return `<label><input type="checkbox" data-cat="${id}" ${on?"checked":""}> ${labelNames[id]||("#"+id)} <span class="cnt">${c}</span></label>`;
+  }).join("");
+  $("l-catlist").querySelectorAll("input").forEach(el=>el.onchange=readCats);
+}
+
+function readCats(){
+  $("l-allcat").checked = false;
+  const sel = [...$("l-catlist").querySelectorAll("input")].filter(e=>e.checked).map(e=>+e.dataset.cat);
+  filtCats = new Set(sel);
+  draw();
+}
+
+$("l-allcat").onchange = ()=>{
+  if($("l-allcat").checked){ filtCats = null; buildCatList($("l-catsearch").value||""); }
+  draw();
+};
+$("l-catsearch").oninput = ()=> buildCatList($("l-catsearch").value||"");
+
+function readFilters(){
+  const a = [...$("l-area").querySelectorAll("input")];
+  const z = [...$("l-zlvl").querySelectorAll("input")];
+  const asel = a.filter(e=>e.checked).map(e=>+e.dataset.area);
+  const zsel = z.filter(e=>e.checked).map(e=>+e.dataset.zlvl);
+  filtAreas = asel.length===a.length ? null : new Set(asel);
+  filtZlvl  = zsel.length===z.length ? null : new Set(zsel);
+  draw();
+}
+
+function toggleLayers(){
+  const on = !$("layerpanel").classList.contains("on");
+  $("layerpanel").classList.toggle("on", on);
+  $("layerbtn").style.borderColor = on ? "var(--accent)" : "";
+  if(on){
+    if(calib.active) toggleCalib();
+    if($("diagpanel").classList.contains("on")) toggleDiag();
+    draw();
+  }
+}
+
+$("layerbtn").onclick = toggleLayers;
+$("l-showstatic").onchange = e=>{ showStatic = e.target.checked; draw(); };
+$("l-showlive").onchange   = e=>{ showLive = e.target.checked; draw(); };
+$("l-showplayer").onchange = e=>{ showPlayer = e.target.checked; draw(); };
+$("l-clear").onclick = ()=>{
+  $("l-area").querySelectorAll("input").forEach(e=>e.checked=true);
+  $("l-zlvl").querySelectorAll("input").forEach(e=>e.checked=true);
+  $("l-allcat").checked = true; filtCats = null;
+  buildCatList($("l-catsearch").value||"");
+  readFilters();
+};
 
 async function loadTransform(){
   try{
@@ -276,7 +442,7 @@ async function pollPlayer(){
     if(r.ok){
       const p = await r.json();
       if(typeof p.wx === "number"){
-        playerWorld = { wx:p.wx, wz:p.wz, yaw:p.yaw };
+        playerWorld = { wx:p.wx, wy:p.wy, wz:p.wz, yaw:p.yaw };
       }
       let px, py;
       if(typeof p.px === "number"){ px=p.px; py=p.py; }
@@ -352,6 +518,7 @@ function applyTransform(t, persist=true){
   transform = t;
   if(persist) localStorage.setItem(TRANSFORM_KEY, JSON.stringify(t));
   loadMarkers();
+  projectPoints();
   if(playerWorld){ const q=worldToPixel(playerWorld.wx,playerWorld.wz); if(q) player={px:q.x,py:q.y,yaw:playerWorld.yaw}; }
   draw();
 }
@@ -398,7 +565,7 @@ function toggleCalib(){
   $("calibpanel").classList.toggle("on", calib.active);
   cv.classList.toggle("calib", calib.active);
   $("calibbtn").style.borderColor = calib.active ? "var(--accent)" : "";
-  if(calib.active){ $("diagpanel").classList.remove("on"); $("diagbtn").style.borderColor=""; renderCalib(); }
+  if(calib.active){ $("diagpanel").classList.remove("on"); $("diagbtn").style.borderColor=""; $("layerpanel").classList.remove("on"); $("layerbtn").style.borderColor=""; renderCalib(); }
 }
 
 function downloadTransform(){
@@ -419,6 +586,7 @@ $("calibreset").onclick=()=>{
   transform=null; renderCalib();
   loadTransform().then(()=>{
     loadMarkers();
+    projectPoints();
     if(playerWorld){ const q=worldToPixel(playerWorld.wx,playerWorld.wz); if(q) player={px:q.x,py:q.y,yaw:playerWorld.yaw}; }
     draw();
   });
@@ -449,11 +617,11 @@ function diagRows(n=8){
     .sort((a,b) => a.d - b.d)
     .slice(0, n);
   const p0 = proj(bt, pw.wx, pw.wz), p1 = proj(cur, pw.wx, pw.wz);
-  out.push({ who:"ИГРОК", wx:pw.wx, wz:pw.wz, d:0, p0, p1,
+  out.push({ who:"ИГРОК", wx:pw.wx, wy:pw.wy, wz:pw.wz, d:0, p0, p1,
              dx:p1.x-p0.x, dy:p1.y-p0.y });
   for(const {m,d} of near){
     const a = proj(bt, m.wx, m.wz), b = proj(cur, m.wx, m.wz);
-    out.push({ who:m.type||"?", cid:m.wx, wx:m.wx, wz:m.wz, d, p0:a, p1:b,
+    out.push({ who:m.type||"?", cid:m.wx, wx:m.wx, wy:m.wy, wz:m.wz, d, p0:a, p1:b,
                dx:b.x-a.x, dy:b.y-a.y });
   }
   return out;
@@ -467,10 +635,10 @@ function diagText(){
   if(bt)  L.push(`base transform.json : a ${bt.a.toFixed(6)} b ${bt.b.toFixed(6)} c ${bt.c.toFixed(2)} | d ${bt.d.toFixed(6)} e ${bt.e.toFixed(6)} f ${bt.f.toFixed(2)}`);
   if(cur) L.push(`current (калибр)   : a ${cur.a.toFixed(6)} b ${cur.b.toFixed(6)} c ${cur.c.toFixed(2)} | d ${cur.d.toFixed(6)} e ${cur.e.toFixed(6)} f ${cur.f.toFixed(2)}`);
   if(!bt||!cur||!playerWorld){ L.push("нет playerWorld/transform"); return L.join("\n"); }
-  L.push("who      wx         wz         dist   px_before     px_after      Δ");
+  L.push("who      wx         wy         wz         dist   px_before     px_after      Δ");
   for(const r of rows){
     L.push(
-      `${(r.who+"      ").slice(0,7)} ${r.wx.toFixed(2).padStart(9)} ${r.wz.toFixed(2).padStart(9)} ${r.d.toFixed(0).padStart(5)} `+
+      `${(r.who+"      ").slice(0,7)} ${r.wx.toFixed(2).padStart(9)} ${(r.wy??0).toFixed(2).padStart(9)} ${r.wz.toFixed(2).padStart(9)} ${r.d.toFixed(0).padStart(5)} `+
       `${(r.p0.x|0)},${(r.p0.y|0)}`.padEnd(14)+
       `${(r.p1.x|0)},${(r.p1.y|0)}`.padEnd(14)+
       `${(r.dx|0)},${(r.dy|0)}`);
@@ -492,10 +660,10 @@ function renderDiag(){
     return;
   }
   const rows = diagRows(8);
-  let html = '<table><tr><th>кто</th><th>wx / wz (мир)</th><th>м</th><th>px до</th><th>px после</th><th>Δ px</th></tr>';
+  let html = '<table><tr><th>кто</th><th>wx / wy / wz (мир)</th><th>м</th><th>px до</th><th>px после</th><th>Δ px</th></tr>';
   for(const r of rows){
     html += `<tr><td>${r.who}${r.cid?`<br><span class="dim">cid ${r.cid}</span>`:""}</td>`+
-      `<td class="num">${r.wx.toFixed(1)}<br>${r.wz.toFixed(1)}</td>`+
+      `<td class="num">${r.wx.toFixed(1)} / ${(r.wy??0).toFixed(1)} / ${r.wz.toFixed(1)}</td>`+
       `<td class="dim">${r.d.toFixed(0)}</td>`+
       `<td class="num">${r.p0.x|0},${r.p0.y|0}</td>`+
       `<td class="num">${r.p1.x|0},${r.p1.y|0}</td>`+
@@ -511,7 +679,7 @@ function toggleDiag(){
   const on = !$("diagpanel").classList.contains("on");
   $("diagpanel").classList.toggle("on", on);
   $("diagbtn").style.borderColor = on ? "var(--accent)" : "";
-  if(on){ if(calib.active) toggleCalib(); renderDiag(); }
+  if(on){ if(calib.active) toggleCalib(); $("layerpanel").classList.remove("on"); $("layerbtn").style.borderColor=""; renderDiag(); }
 }
 
 $("diagbtn").onclick = toggleDiag;
@@ -531,6 +699,7 @@ function boot(){
       if(savedT && typeof savedT.c==="number"){ transform=savedT; }
       else if(calib.pts.length>=2){ const t=fitAffine(calib.pts); if(t) transform=t; }
       loadMarkers();
+      loadPoints();
     });
     pollPlayer();
     setInterval(pollPlayer, POLL_MS);
