@@ -121,6 +121,7 @@
   <div class="row"><span>курсор</span><span id="hcur">—</span></div>
   <div class="row"><span>метки</span><span id="hmark">0</span></div>
   <div class="row"><span>игрок</span><span id="hplay">нет</span></div>
+  <div class="row"><span>данные</span><span id="hstat">—</span></div>
 </div>
 
 <div id="bar" class="ui">
@@ -152,6 +153,10 @@ let filtAreas = null, filtZlvl = null;   // null = все
 let filtCats = null, labelNames = {};    // null = все категории
 let ptsShown = 0;
 let playerWorld = null;             // {wx,wz,yaw} как читает бэкенд
+let playerStatus = "init";          // ok | no_world | no_player | offline
+let playerTs = 0;                   // ts последнего player.json (epoch ms)
+let markersTs = 0;                  // ts последнего markers.json
+const STALE_MS = 2000;              // старше — данные считаются устаревшими
 let calib = { active:false, pts:[] }; // {wx,wz,px,py}
 let pointer = null;                 // screen coords
 
@@ -258,41 +263,75 @@ function draw(){
     ptsShown = n;
   }
   // markers (live entities)
+  const mFresh = isFresh(markersTs);
   if(showLive) for(const m of markers){
     const sp = imgToScreen(m.px, m.py);
     if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
+    ctx.globalAlpha = mFresh ? 1 : 0.4;
     ctx.beginPath();
     ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI*2);
     ctx.fillStyle = m.color || "#4fd6c8";
     ctx.fill();
     ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
-    if(m.label && view.s > 0.25){
+    if(m.label && view.s > 0.25 && mFresh){
       ctx.font = "12px ui-monospace,monospace";
       ctx.fillStyle = "rgba(223,231,239,.9)";
       ctx.fillText(m.label, sp.x + 8, sp.y + 4);
     }
+    ctx.globalAlpha = 1;
   }
   // player
   if(showPlayer && player){
     const sp = imgToScreen(player.px, player.py);
+    const live = isFresh(playerTs) && playerStatus === "ok";
     // heading
     if(typeof player.yaw === "number"){
       const r = 18, a = player.yaw * Math.PI/180;
+      ctx.globalAlpha = live ? 1 : 0.4;
       ctx.beginPath(); ctx.moveTo(sp.x,sp.y);
       ctx.lineTo(sp.x + Math.sin(a)*r, sp.y - Math.cos(a)*r);
       ctx.strokeStyle="#ff5a7a"; ctx.lineWidth=2.5; ctx.stroke();
+      ctx.globalAlpha = 1;
     }
     ctx.beginPath(); ctx.arc(sp.x,sp.y,7,0,Math.PI*2);
-    ctx.fillStyle="#ff5a7a"; ctx.fill();
-    ctx.lineWidth=2.5; ctx.strokeStyle="#ffffff"; ctx.stroke();
+    ctx.fillStyle = live ? "#ff5a7a" : "#8b97a5"; ctx.fill();
+    ctx.lineWidth=2.5; ctx.strokeStyle = live ? "#ffffff" : "rgba(255,176,32,.95)";
+    if(!live) ctx.setLineDash([3,3]);
+    ctx.stroke(); ctx.setLineDash([]);
   }
   updateHud();
 }
 
+function ageStr(ts){
+  if(!ts) return "—";
+  const a = Math.max(0, Date.now() - ts);
+  return a < 1000 ? (a/1000).toFixed(1)+"s" : Math.round(a/1000)+"s";
+}
+function isFresh(ts){ return !!ts && (Date.now() - ts) < STALE_MS; }
+
 function updateHud(){
   $("hzoom").textContent = (view.s*100).toFixed(0)+"%";
-  $("hmark").textContent = markers.length;
-  $("hplay").textContent = player ? "да" : "нет";
+  const mFresh = isFresh(markersTs);
+  $("hmark").textContent = markers.length + (markers.length ? " · "+(mFresh?ageStr(markersTs):"STALE "+ageStr(markersTs)) : "");
+  $("hmark").style.color = markers.length && !mFresh ? "#ffb020" : "";
+
+  const pFresh = isFresh(playerTs);
+  let ptxt, pcol;
+  if(!player){ ptxt = "нет"; pcol = ""; }
+  else if(!pFresh){ ptxt = "STALE "+ageStr(playerTs); pcol = "#ffb020"; }
+  else if(playerStatus === "ok"){ ptxt = "live "+ageStr(playerTs); pcol = "#6ee787"; }
+  else if(playerStatus === "no_world"){ ptxt = "нет мира · "+ageStr(playerTs); pcol = "#ffb020"; }
+  else if(playerStatus === "no_player"){ ptxt = "нет игрока · "+ageStr(playerTs); pcol = "#ffb020"; }
+  else { ptxt = playerStatus+" · "+ageStr(playerTs); pcol = "#ffb020"; }
+  $("hplay").textContent = ptxt; $("hplay").style.color = pcol;
+
+  let st, sc;
+  if(!pFresh && !mFresh){ st = "OFFLINE / STALE"; sc = "#ff5a5a"; }
+  else if(pFresh && playerStatus === "ok"){ st = "LIVE"; sc = "#6ee787"; }
+  else if(pFresh){ st = playerStatus.toUpperCase(); sc = "#ffb020"; }
+  else { st = "STALE"; sc = "#ffb020"; }
+  $("hstat").textContent = st; $("hstat").style.color = sc;
+
   if(pointer){
     const p = screenToImg(pointer.x, pointer.y);
     let s = `px ${p.x|0}, ${p.y|0}`;
@@ -306,6 +345,7 @@ async function loadMarkers(){
     const r = await fetch("markers.json", {cache:"no-store"});
     if(!r.ok) throw 0;
     const raw = await r.json();
+    markersTs = typeof raw.ts === "number" ? raw.ts : 0;
     markers = [];
     for(const m of (Array.isArray(raw)?raw:(raw.markers||[]))){
       let px, py;
@@ -437,21 +477,24 @@ async function loadTransform(){
 }
 
 async function pollPlayer(){
+  let fetched = false;
   try{
     const r = await fetch("player.json", {cache:"no-store"});
     if(r.ok){
+      fetched = true;
       const p = await r.json();
+      playerStatus = p.status || "ok";
+      playerTs = typeof p.ts === "number" ? p.ts : 0;
       if(typeof p.wx === "number"){
         playerWorld = { wx:p.wx, wy:p.wy, wz:p.wz, yaw:p.yaw };
+        let px, py;
+        if(typeof p.px === "number"){ px=p.px; py=p.py; }
+        else if(transform){ const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; } }
+        if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; }
       }
-      let px, py;
-      if(typeof p.px === "number"){ px=p.px; py=p.py; }
-      else if(typeof p.wx === "number" && transform){
-        const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; }
-      }
-      if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; }
     }
-  }catch(e){ /* offline -> keep last */ }
+  }catch(e){ fetched = false; }
+  if(!fetched) playerStatus = "offline";
   if($("diagpanel").classList.contains("on")) renderDiag();
   draw();
 }
@@ -632,6 +675,7 @@ function diagText(){
   const bt = baseTransform, cur = transform;
   const L = [];
   L.push("=== gsmap diag ===");
+  L.push(`player: ${playerStatus} · age ${ageStr(playerTs)} · markers age ${ageStr(markersTs)}`);
   if(bt)  L.push(`base transform.json : a ${bt.a.toFixed(6)} b ${bt.b.toFixed(6)} c ${bt.c.toFixed(2)} | d ${bt.d.toFixed(6)} e ${bt.e.toFixed(6)} f ${bt.f.toFixed(2)}`);
   if(cur) L.push(`current (калибр)   : a ${cur.a.toFixed(6)} b ${cur.b.toFixed(6)} c ${cur.c.toFixed(2)} | d ${cur.d.toFixed(6)} e ${cur.e.toFixed(6)} f ${cur.f.toFixed(2)}`);
   if(!bt||!cur||!playerWorld){ L.push("нет playerWorld/transform"); return L.join("\n"); }
@@ -655,8 +699,11 @@ function renderDiag(){
   $("diagcoef").textContent =
     (bt ? `base b=${bt.b.toFixed(5)} d=${bt.d.toFixed(5)}` : "base —") + "   |   " +
     (cur ? `cur b=${cur.b.toFixed(5)} d=${cur.d.toFixed(5)}` : "cur —");
+  const fresh = isFresh(playerTs);
+  const head = `<p style="margin:0 0 6px;font-size:11px;color:${fresh?'#6ee787':'#ffb020'}">`+
+    `player: ${playerStatus} · ${ageStr(playerTs)}${fresh?'':' · УСТАРЕЛО'} · markers: ${ageStr(markersTs)}</p>`;
   if(!bt || !cur || !playerWorld){
-    el.innerHTML = '<p style="margin:0;color:var(--dim);font-size:11px">нет player.json / transform</p>';
+    el.innerHTML = head + '<p style="margin:0;color:var(--dim);font-size:11px">нет player.json / transform</p>';
     return;
   }
   const rows = diagRows(8);
@@ -672,7 +719,7 @@ function renderDiag(){
   const same = rows.every(r => Math.abs(r.dx - rows[0].dx) < 1.5 && Math.abs(r.dy - rows[0].dy) < 1.5);
   html += `</table><p style="margin:6px 0 0;font-size:10px;color:${same?'#6ee787':'#ff9a6a'}">`+
     (same ? "Δ одинаков у всех → сдвиг применён равномерно" : "Δ разный → неоднородная калибровка/баг")+`</p>`;
-  el.innerHTML = html;
+  el.innerHTML = head + html;
 }
 
 function toggleDiag(){

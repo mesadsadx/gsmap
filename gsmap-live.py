@@ -223,9 +223,36 @@ def write_json(name, obj):
     os.replace(tmp, os.path.join(WEB, name))
 
 
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def write_heartbeat(status):
+    write_json("player.json", {"wx": None, "wy": None, "wz": None, "yaw": None,
+                               "ts": now_ms(), "status": status})
+
+
+def open_game(prefer=None):
+    """Открыть mem текущей игры. prefer пробуем первым, иначе авто-поиск."""
+    pids = []
+    if prefer:
+        pids.append(prefer)
+    fp = find_pid()
+    if fp and fp not in pids:
+        pids.append(fp)
+    for pid in pids:
+        if not os.path.isdir(f"/proc/{pid}"):
+            continue
+        try:
+            return Mem(pid), pid
+        except Exception:
+            continue
+    return None, None
+
+
 def tick(m):
     w = read_world(m)
-    ts = int(time.time() * 1000)
+    ts = now_ms()
     if not w:
         write_json("player.json", {"wx": None, "wz": None, "yaw": None, "ts": ts,
                                    "status": "no_world"})
@@ -245,31 +272,57 @@ def tick(m):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pid", type=int)
+    ap.add_argument("--pid", type=int, help="PID игры; при потере процесса — авто-поиск")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--interval", type=float, default=0.2)
     a = ap.parse_args()
 
-    pid = a.pid or find_pid()
-    if not pid:
-        print("ERR: GenshinImpact не запущен", file=sys.stderr)
-        sys.exit(1)
-    m = Mem(pid)
-    print(f"pid={pid} base=0x{m.base:x}")
-
+    m, pid = open_game(a.pid)
     if a.once or not a.loop:
+        if not m:
+            write_heartbeat("offline")
+            print("offline: GenshinImpact не запущен")
+            return
+        print(f"pid={pid} base=0x{m.base:x}")
         ok = tick(m)
         print("tick:", "ok" if ok else "no world")
         return
 
+    if m:
+        print(f"pid={pid} base=0x{m.base:x}")
     print(f"loop every {a.interval:.2f}s -> {WEB}/player.json, markers.json")
+
     while True:
+        if m is None:
+            m, pid = open_game(None)
+            if m is None:
+                write_heartbeat("offline")
+                time.sleep(max(1.0, a.interval))
+                continue
+            print(f"pid={pid} base=0x{m.base:x}")
+
         try:
             tick(m)
-        except FileNotFoundError:
-            print("игра закрылась", file=sys.stderr)
-            break
+        except (FileNotFoundError, ProcessLookupError):
+            print("процесс потерян, переоткрываю", file=sys.stderr)
+            try:
+                m.f.close()
+            except Exception:
+                pass
+            m = None
+            continue
+        except OSError as e:
+            # битая/невалидная страница при живом процессе — пропускаем тик
+            if not os.path.isdir(f"/proc/{pid}"):
+                print("процесс перезапустился, переоткрываю", file=sys.stderr)
+                try:
+                    m.f.close()
+                except Exception:
+                    pass
+                m = None
+                continue
+            print("read error:", e, file=sys.stderr)
         except Exception as e:
             print("tick error:", e, file=sys.stderr)
         time.sleep(a.interval)
