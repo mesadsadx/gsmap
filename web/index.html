@@ -82,7 +82,8 @@
   .np .ds{color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
   .np .st{white-space:nowrap;font-size:10px;min-width:52px;text-align:right}
   .np .st.yes{color:#6ee787}
-  .np .st.no{color:#ffb020}
+  .np .st.no{color:#7f8b99}
+  .np .st.gone{color:#ffb020}
   .np .st.done{color:#7f8b99;text-decoration:line-through}
   .np .mk{background:none;border:1px solid var(--line);border-radius:5px;padding:0 5px;
     color:var(--dim);font-size:10px;cursor:pointer;line-height:16px}
@@ -169,6 +170,7 @@
   <h3>Рядом с игроком</h3>
   <p id="nearnote">—</p>
   <div id="nearlist"></div>
+  <p id="nearempty" style="margin:0;color:var(--dim);font-size:11px;display:none">в этом радиусе пусто</p>
   <div class="row2">
     <button id="nearmark">отметить всё рядом</button>
     <button id="nearclear">сбросить «собрано»</button>
@@ -192,10 +194,11 @@
 <div id="hint" class="ui">drag — панорама · wheel — зум · ⌂ — вписать</div>
 <div id="load">загрузка карты…</div>
 
+<script src="logic.js"></script>
 <script>
 "use strict";
 const MAP_SRC = "maps/teyvat_7.2.webp";
-const POLL_MS = 500;
+const POLL_MS = 200;               // 5 Гц: игрок успевает пройти 0.3 ед. между тиками
 
 const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
@@ -429,13 +432,9 @@ window.addEventListener("keydown", e=>{
 // верна при любом повороте/масштабе карты, включая калиброванный вручную.
 function headingScreen(sp){
   if(!playerWorld || typeof playerWorld.yaw !== "number" || !transform) return null;
-  const a = playerWorld.yaw * Math.PI / 180;
-  const dx = Math.sin(a), dz = Math.cos(a);
-  const dirx = transform.a*dx + transform.b*dz;
-  const diry = transform.d*dx + transform.e*dz;
-  const len = Math.hypot(dirx, diry);
-  if(!(len > 1e-12)) return null;
-  const ux = dirx/len, uy = diry/len;
+  const u = GSLogic.screenDir(playerWorld.yaw, transform);
+  if(!u) return null;
+  const ux = u.x, uy = u.y;
   const R = 28, SPREAD = 0.42;                 // половина угла конуса, рад
   const rot = (vx, vy, t) => ({ x: vx*Math.cos(t) - vy*Math.sin(t),
                                 y: vx*Math.sin(t) + vy*Math.cos(t) });
@@ -751,6 +750,8 @@ function draw(){
   // markers (live entities)
   const mFresh = isFresh(markersTs);
   if(showLive) for(const m of markers){
+    // собранная точка гасит и свой живой маркер: объекта там уже нет
+    if(m.pointId != null && collected.has(m.pointId)) continue;
     const sp = imgToScreen(m.px, m.py);
     if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
     ctx.globalAlpha = mFresh ? 1 : 0.4;
@@ -843,37 +844,95 @@ function updateHud(){
 }
 
 // ---- data ----
+let playerBusy = false, markersBusy = false;
+
 async function loadMarkers(){
+  if(markersBusy) return;              // запрос в полёте — второй не нужен
+  markersBusy = true;
   try{
     const r = await fetch("markers.json", {cache:"no-store"});
     if(!r.ok) throw 0;
     const raw = await r.json();
     markersTs = typeof raw.ts === "number" ? raw.ts : 0;
-    markers = [];
+    const list = [];
     for(const m of (Array.isArray(raw)?raw:(raw.markers||[]))){
       let px, py;
       if(typeof m.px === "number"){ px=m.px; py=m.py; }
       else if(typeof m.wx === "number" && transform){
         const p = worldToPixel(m.wx, m.wz); if(!p) continue; px=p.x; py=p.y;
       } else continue;
-      markers.push({ px, py, wx:m.wx, wy:m.wy, wz:m.wz, type:m.type, label:m.label, color:m.color });
+      list.push({ px, py, wx:m.wx, wy:m.wy, wz:m.wz, type:m.type,
+                  label:m.label, color:m.color, pointId:null, icon:null });
     }
-    draw();
-    updateNear();
+    markers = list;                    // подмена целиком, а не чистка на месте
+    linkMarkers();
+    requestDraw();
   }catch(e){ /* no markers yet */ }
+  finally{ markersBusy = false; }
+}
+
+// Живая сущность -> ближайшая wiki-точка. Нужна, чтобы собранная точка
+// гасила свой маркер, и чтобы маркер брал иконку категории.
+function linkMarkers(){
+  for(const m of markers){
+    m.pointId = null; m.icon = null;
+    if(!grid.size || typeof m.wx !== "number") continue;
+    const cx = Math.floor(m.wx / GRID_CELL), cz = Math.floor(m.wz / GRID_CELL);
+    let best = null, bd = 12 * 12;
+    for(let dx = -1; dx <= 1; dx++){
+      for(let dz = -1; dz <= 1; dz++){
+        const cell = grid.get(gkey(cx + dx, cz + dz));
+        if(!cell) continue;
+        for(const p of cell){
+          const ddx = p.wx - m.wx, ddz = p.wz - m.wz;
+          const d2 = ddx*ddx + ddz*ddz;
+          if(d2 <= bd){ bd = d2; best = p; }
+        }
+      }
+    }
+    if(best){ m.pointId = best.id; m.icon = best.cat; }
+  }
 }
 
 // ---- «рядом»: что у игрока под ногами и забрано ли ----
-const PRESENT_R = 9.0;       // сущность в этом радиусе = объект ещё стоит в мире
-const AUTO_R = 3.5;          // вплотную к точке
-const AUTO_STRIKES = 2;      // столько тиков подряд «нет» — считаем подобранным
-let nearStrikes = new Map();
-let nearSig = "";
+// Состояние точки живёт между обновлениями: «видели объект» и «объекта нет»
+// — разные вещи, и только переход «видели -> стабильно нет» разрешает отметку.
+const OBS_KEY = "gsmap.obs.v1";
+let obs = {};                        // id точки -> {s,seen,hit,miss,wy,t}
+let obsSaveTimer = 0;
+let nearRows = new Map();            // ключ строки -> узлы DOM (без innerHTML-пересборки)
+let nearOrder = "";
+
+function loadObs(){
+  try{
+    const raw = JSON.parse(localStorage.getItem(OBS_KEY) || "{}");
+    obs = (raw && typeof raw === "object") ? raw : {};
+  }catch(e){ obs = {}; }
+}
+function queueObsSave(){
+  if(obsSaveTimer) return;
+  obsSaveTimer = setTimeout(()=>{
+    obsSaveTimer = 0;
+    obs = GSLogic.pruneRecords(obs, GSLogic.CFG.maxRecords);
+    try{ localStorage.setItem(OBS_KEY, JSON.stringify(obs)); }catch(e){}
+  }, 1500);
+}
+function groupOf(cat){
+  const li = labelInfo[cat];
+  return (li && groupNames[li.g]) || "";
+}
+function sameRec(a, b){
+  if(!a) return false;
+  return a.s === b.s && a.seen === b.seen && a.hit === b.hit &&
+         a.miss === b.miss && a.wy === b.wy;
+}
 
 function updateNear(){
-  if(!playerWorld || !points.length){ nearList = []; nearStrikes.clear(); return; }
+  if(!playerWorld || !points.length){ nearList = []; return; }
   const pw = playerWorld;
-  const R = nearRadius, R2 = R * R;
+  // наблюдаем шире панели: состояние точки должно обновляться и до того,
+  // как она попала в видимый радиус
+  const R = Math.max(nearRadius, 40), R2 = R * R;
   const cand = [];
   const x0 = Math.floor((pw.wx - R) / GRID_CELL), x1 = Math.floor((pw.wx + R) / GRID_CELL);
   const z0 = Math.floor((pw.wz - R) / GRID_CELL), z1 = Math.floor((pw.wz + R) / GRID_CELL);
@@ -884,72 +943,117 @@ function updateNear(){
       for(const p of cell){
         const dx = p.wx - pw.wx, dz = p.wz - pw.wz;
         const d2 = dx*dx + dz*dz;
-        if(d2 <= R2) cand.push({ p, d: Math.sqrt(d2), present: false });
+        if(d2 <= R2) cand.push({ p, d: Math.sqrt(d2), present: false, rec: null });
       }
     }
   }
-  const liveM = markers.filter(m => typeof m.wx === "number" && typeof m.wz === "number");
-  const P2 = PRESENT_R * PRESENT_R;
+
+  // на устаревших данных состояние не двигаем: «нет ответа» != «объекта нет»
+  const fresh = isFresh(markersTs) && isFresh(playerTs) && playerStatus === "ok";
+  const now = Date.now();
+  let touched = false;
   for(const c of cand){
-    for(const m of liveM){
-      const dx = m.wx - c.p.wx, dz = m.wz - c.p.wz;
-      if(dx*dx + dz*dz <= P2){ c.present = true; break; }
-    }
-  }
-  // живой сущности — иконку той wiki-точки, что стоит на ней же
-  const LINK2 = 10 * 10;
-  for(const m of liveM){
-    let best = null, bd = LINK2;
-    for(const c of cand){
-      const dx = m.wx - c.p.wx, dz = m.wz - c.p.wz;
-      const d2 = dx*dx + dz*dz;
-      if(d2 <= bd){ bd = d2; best = c.p; }
-    }
-    m.icon = best ? best.cat : null;
-  }
-  // авто-отметка: стоим вплотную, а в мире объекта нет -> подобран
-  const canAuto = isFresh(markersTs) && isFresh(playerTs) && playerStatus === "ok";
-  const seen = new Set();
-  if(canAuto) for(const c of cand){
     const id = c.p.id;
-    if(id == null || collected.has(id) || c.d > AUTO_R || c.present) continue;
-    const s = (nearStrikes.get(id) || 0) + 1;
-    nearStrikes.set(id, s); seen.add(id);
-    if(s >= AUTO_STRIKES){ collected.add(id); saveCollected(); }
+    if(id == null){ continue; }
+    let rec = obs[id] || null;
+    if(fresh){
+      const m = GSLogic.findMatch(c.p, groupOf(c.p.cat), markers, rec, pw);
+      const next = GSLogic.observe(rec, !!m, m ? m.wy : null);
+      next.t = now;
+      if(!sameRec(rec, next)){ obs[id] = next; touched = true; }
+      rec = next;
+    }
+    c.rec = rec;
+    c.present = !!(rec && rec.s === "present");
   }
-  for(const k of [...nearStrikes.keys()]) if(!seen.has(k)) nearStrikes.delete(k);
+  if(touched) queueObsSave();
 
-  cand.sort((a,b)=> a.d - b.d);
-  nearList = cand.slice(0, 40);
-  renderNear();
+  // автоотметка: видели раньше, стабильно нет, стоим вплотную, группа собираемая
+  let marked = false;
+  if(fresh) for(const c of cand){
+    const id = c.p.id;
+    if(id == null || collected.has(id)) continue;
+    if(!GSLogic.canAutoCollect(c.rec, c.d, groupOf(c.p.cat))) continue;
+    collected.add(id);
+    marked = true;
+  }
+  if(marked) saveCollected();
+
+  cand.sort((a, b) => a.d - b.d);
+  nearList = cand.filter(c => c.d <= nearRadius).slice(0, 40);
 }
 
-function nearRow(c, i){
-  const p = c.p;
-  const done = p.id != null && collected.has(p.id);
-  const st = done ? '<span class="st done">собрано</span>'
-    : c.present ? '<span class="st yes">в мире</span>'
-    : '<span class="st no">пусто</span>';
-  return `<div class="np" data-i="${i}">`+
-    `<img src="icons/${p.cat}.png" alt="" onerror="this.style.visibility='hidden'">`+
-    `<span class="nm">${(p.name||(""+p.cat)).replace(/[<&]/g,"")}</span>`+
-    `<span class="ds">${c.d.toFixed(0)} м</span>${st}`+
-    `<button class="mk" data-mark="${p.id}" title="переключить «собрано»">${done?"↺":"✓"}</button></div>`;
+function buildNearRow(p){
+  const el = document.createElement("div");
+  el.className = "np";
+  const im = document.createElement("img");
+  im.src = `icons/${p.cat}.png`;
+  im.alt = "";
+  im.onerror = ()=>{ im.style.visibility = "hidden"; };
+  const nm = document.createElement("span"); nm.className = "nm";
+  nm.textContent = p.name || String(p.cat);
+  const ds = document.createElement("span"); ds.className = "ds";
+  const st = document.createElement("span"); st.className = "st";
+  const mk = document.createElement("button"); mk.className = "mk";
+  mk.title = "переключить «собрано»";
+  mk.onclick = ev=>{
+    ev.stopPropagation();
+    if(p.id == null) return;
+    if(collected.has(p.id)) collected.delete(p.id); else collected.add(p.id);
+    saveCollected();
+    requestDraw();
+  };
+  el.onclick = ()=> focusPoint(p);
+  el.appendChild(im); el.appendChild(nm); el.appendChild(ds);
+  el.appendChild(st); el.appendChild(mk);
+  return { el, im, nm, ds, st, mk };
 }
+
+function rowKey(c, i){ return c.p.id != null ? "i" + c.p.id : "x" + (c.p.n != null ? c.p.n : i); }
 
 function renderNear(){
   $("hnear").textContent = nearList.length ? `${nearList.length} · ${nearRadius}м` : "0";
   const panel = $("nearpanel");
   if(!panel.classList.contains("on")) return;
-  const sig = nearList.map(c=>`${c.p.id}:${c.d.toFixed(0)}:${c.present?1:0}:${collected.has(c.p.id)?1:0}`).join("|");
-  if(sig === nearSig) return;
-  nearSig = sig;
+  const list = $("nearlist");
+  const seen = new Set();
+  let nSeen = 0, nGone = 0;
+
+  nearList.forEach((c, i)=>{
+    const key = rowKey(c, i);
+    let row = nearRows.get(key);
+    if(!row){ row = buildNearRow(c.p); nearRows.set(key, row); }
+    seen.add(key);
+
+    const done = c.p.id != null && collected.has(c.p.id);
+    const lab = GSLogic.statusLabel(c.rec, done);
+    row.ds.textContent = c.d.toFixed(0) + " м";
+    row.st.textContent = lab.text;
+    row.st.className = "st " + (done ? "done" : lab.key === "present" ? "yes"
+                                 : lab.key === "gone" ? "gone" : "no");
+    row.mk.textContent = done ? "↺" : "✓";
+    if(lab.key === "gone") nGone++;
+    if(lab.key === "present") nSeen++;
+  });
+  for(const [k, row] of nearRows){
+    if(seen.has(k)) continue;
+    row.el.remove(); nearRows.delete(k);
+  }
+
+  const order = nearList.map((c, i)=> rowKey(c, i)).join(",");
+  if(order !== nearOrder){
+    nearOrder = order;
+    for(const c of nearList){
+      const row = nearRows.get(rowKey(c, 0));
+      if(row) list.appendChild(row.el);
+    }
+  }
+
+  const empty = $("nearempty");
+  if(empty) empty.style.display = nearList.length ? "none" : "";
   $("nearnote").textContent = playerWorld
-    ? `радиус ${nearRadius} м · найдено ${nearList.length} · собрано всего ${collected.size}`
+    ? `радиус ${nearRadius} м · в мире ${nSeen} · исчезло ${nGone} · собрано всего ${collected.size}`
     : "нет позиции игрока — бэкенд не отдаёт player.json";
-  $("nearlist").innerHTML = nearList.length
-    ? nearList.map((c,i)=>nearRow(c,i)).join("")
-    : '<p style="margin:0;color:var(--dim);font-size:11px">в этом радиусе пусто</p>';
 }
 
 function toggleNear(){
@@ -960,7 +1064,7 @@ function toggleNear(){
     if(calib.active) toggleCalib();
     if($("diagpanel").classList.contains("on")) toggleDiag();
     if($("layerpanel").classList.contains("on")) toggleLayers();
-    nearSig = ""; renderNear();
+    renderNear();
   }
 }
 
@@ -971,33 +1075,19 @@ function focusPoint(p){
   view.s = Math.max(view.s, 1.1);
   view.ox = innerWidth/2  - q.x*view.s;
   view.oy = innerHeight/2 - q.y*view.s;
-  draw();
+  requestDraw();
 }
 
 $("nearbtn").onclick = toggleNear;
-$("nearlist").addEventListener("click", e=>{
-  const mk = e.target.closest("[data-mark]");
-  if(mk){
-    const id = Number(mk.dataset.mark);
-    if(collected.has(id)) collected.delete(id); else collected.add(id);
-    saveCollected(); nearSig = ""; renderNear(); draw();
-    return;
-  }
-  const row = e.target.closest(".np");
-  if(row){
-    const c = nearList[Number(row.dataset.i)];
-    if(c) focusPoint(c.p);
-  }
-});
 $("nearmark").onclick = ()=>{
   const near = nearList.filter(c=> c.d <= 25 && c.p.id != null);
   for(const c of near) collected.add(c.p.id);
-  saveCollected(); nearSig = ""; renderNear(); draw();
+  saveCollected(); requestDraw();
 };
 $("nearclear").onclick = ()=>{
   if(!collected.size) return;
   if(!confirm(`Сбросить отметки «собрано» (${collected.size} шт.)?`)) return;
-  collected.clear(); saveCollected(); nearSig = ""; renderNear(); draw();
+  collected.clear(); saveCollected(); requestDraw();
 };
 
 
@@ -1144,6 +1234,7 @@ async function loadPoints(){
     projectPoints();
     populateFilters();
     buildGrid();
+    linkMarkers();                   // точки могли прийти позже сущностей
     rebuildPins();
     renderPinPresets();
     // первый запуск: сундуки, окулусы и телепорты закреплены сразу —
@@ -1308,7 +1399,7 @@ $("l-showplayer").onchange = e=>{ showPlayer = e.target.checked; draw(); };
 $("l-showcollected").onchange = e=>{ showCollected = e.target.checked; draw(); };
 $("l-radius").onchange = e=>{
   const v = Math.max(20, Math.min(400, Number(e.target.value) || 80));
-  e.target.value = v; nearRadius = v; nearSig = ""; updateNear(); draw();
+  e.target.value = v; nearRadius = v; updateNear(); requestDraw();
 };
 $("l-clear").onclick = ()=>{
   $("l-area").querySelectorAll("input").forEach(e=>e.checked=true);
@@ -1326,6 +1417,8 @@ async function loadTransform(){
 }
 
 async function pollPlayer(){
+  if(playerBusy) return;               // запрос в полёте — не плодим очереди
+  playerBusy = true;
   let fetched = false;
   try{
     const r = await fetch("player.json", {cache:"no-store"});
@@ -1343,11 +1436,26 @@ async function pollPlayer(){
       }
     }
   }catch(e){ fetched = false; }
+  finally{ playerBusy = false; }
   if(!fetched) playerStatus = "offline";
+  // данные -> состояние; рисование отдельно, кадром
   updateNear();
   computeTracers();
   if($("diagpanel").classList.contains("on")) renderDiag();
-  draw();
+  requestDraw();
+}
+
+// Один кадр на всё, что случилось за тик: пять ответов JSON подряд не должны
+// давать пять полных перерисовок.
+let renderPending = false;
+function requestDraw(){
+  if(renderPending) return;
+  renderPending = true;
+  requestAnimationFrame(()=>{
+    renderPending = false;
+    renderNear();
+    draw();
+  });
 }
 
 // ---- calibration ----
@@ -1591,6 +1699,7 @@ function boot(){
     fit();
     const l = $("load"); l.style.opacity = 0; setTimeout(()=>l.remove(), 450);
     loadPins();
+    loadObs();
     $("l-showpins").checked = showPins;
     $("l-showtracers").checked = showTracers;
     $("l-tracern").value = tracerMax;
