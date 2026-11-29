@@ -39,10 +39,12 @@ def snapshot(mem):
         pos = None
     player_cid = mem.u32(player_ptr + live.ENT_CONFIGID) if player_ptr else None
     positions = []
+    tracked = {}
     for ptr in entities:
         p = mem.f3(ptr + live.ENT_POS)
         if live.valid_pos(p) and not all(abs(v) < 0.01 for v in p):
             positions.append((ptr, p))
+            tracked[ptr] = (mem.u32(ptr + live.ENT_CONFIGID), p)
     nearest = []
     if pos:
         nearest = sorted(
@@ -52,8 +54,29 @@ def snapshot(mem):
     return {
         "manager": mgr, "player_ptr": player_ptr, "player_cid": player_cid,
         "player_pos": pos, "in_list": player_ptr in entities,
-        "entity_count": len(entities), "nearest": nearest,
+        "entity_count": len(entities), "nearest": nearest, "tracked": tracked,
     }
+
+
+def update_motion(motion, previous, current):
+    """Accumulate displacement for pointers seen in consecutive snapshots."""
+    if not previous or not current:
+        return []
+    changed = []
+    for ptr, (cid, pos) in current["tracked"].items():
+        old = previous["tracked"].get(ptr)
+        if old is None or old[0] != cid:
+            continue
+        dist = math.dist(pos, old[1])
+        if dist < 0.05:
+            continue
+        item = motion.setdefault(ptr, {"cid": cid, "meters": 0.0, "moves": 0,
+                                       "first": old[1], "last": pos})
+        item["meters"] += dist
+        item["moves"] += 1
+        item["last"] = pos
+        changed.append((dist, ptr, cid, pos))
+    return sorted(changed, reverse=True)
 
 
 def fmt_ptr(ptr):
@@ -79,6 +102,7 @@ def main():
     print(f"READ-ONLY diagnostic: pid={pid}, base={fmt_ptr(mem.base)}", flush=True)
     print("Walk/teleport during sampling. Unchanged position alone is not an error.", flush=True)
     previous = None
+    motion = {}
     try:
         for i in range(args.samples):
             current = snapshot(mem)
@@ -100,12 +124,27 @@ def main():
                 for dist, ptr, entity_pos in current["nearest"]:
                     print(f"    entity={fmt_ptr(ptr)} distance={dist:.1f}m "
                           f"pos={fmt_pos(entity_pos)}", flush=True)
+                changed = update_motion(motion, previous, current)
+                if changed:
+                    print(f"    MOVING {len(changed)} entities (top 5 per sample):", flush=True)
+                    for dist, ptr, cid, entity_pos in changed[:5]:
+                        print(f"      ptr={fmt_ptr(ptr)} cid={cid} moved={dist:.2f}m "
+                              f"pos={fmt_pos(entity_pos)}", flush=True)
             previous = current
             if i + 1 < args.samples:
                 time.sleep(args.interval)
     except KeyboardInterrupt:
         print("Stopped")
     finally:
+        print("\nTOP MOVERS (same pointer and configID across adjacent samples):")
+        ranked = sorted(motion.items(), key=lambda row: (row[1]["moves"], row[1]["meters"]),
+                        reverse=True)
+        for ptr, item in ranked[:20]:
+            print(f"  ptr={fmt_ptr(ptr)} cid={item['cid']} "
+                  f"moving_samples={item['moves']} distance={item['meters']:.1f}m "
+                  f"first={fmt_pos(item['first'])} last={fmt_pos(item['last'])}")
+        if not ranked:
+            print("  No moving entities observed. Try walking for the entire sample window.")
         mem.f.close()
 
 
