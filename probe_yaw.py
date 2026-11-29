@@ -52,20 +52,35 @@ def main():
     print(f"pid {pid}, база {hex(m.base)}")
     print(f"слушаю {args.sec:.0f} с — иди в четырёх направлениях")
 
-    prev = None
+    # Накопительная база шага: не сравниваем только соседние тики,
+    # иначе при 16 Гц и медленной ходьбе каждый delta может быть < --step.
+    segment_start = None
+    last_anchor = None
+    last_motion_ts = time.monotonic()
     samples = []
     t_end = time.time() + args.sec
     while time.time() < t_end:
         p, c = anchor_pair(m)
+        now = time.monotonic()
         if p and c and not live.is_zero(p):
-            if prev:
-                dx, dz = p[0] - prev[0], p[2] - prev[2]
-                if math.hypot(dx, dz) >= args.step:
-                    move = math.degrees(math.atan2(dx, dz))
-                    cam = live.yaw_from_camera(p, c)
-                    if cam is not None:
-                        samples.append((move, cam, wrap(move - cam)))
-            prev = p
+            if last_anchor is not None:
+                tick_dx, tick_dz = p[0] - last_anchor[0], p[2] - last_anchor[2]
+                if math.hypot(tick_dx, tick_dz) >= 0.02:
+                    last_motion_ts = now
+            last_anchor = p
+
+            # После остановки начинаем новый отрезок, чтобы не смешивать
+            # направление предыдущего прохода с новым направлением.
+            if segment_start is None or now - last_motion_ts > 0.75:
+                segment_start = p
+
+            dx, dz = p[0] - segment_start[0], p[2] - segment_start[2]
+            if math.hypot(dx, dz) >= args.step:
+                move = math.degrees(math.atan2(dx, dz))
+                cam = live.yaw_from_camera(p, c)
+                if cam is not None:
+                    samples.append((move, cam, wrap(move - cam)))
+                segment_start = p
         time.sleep(1.0 / max(1.0, args.hz))
 
     if not samples:
