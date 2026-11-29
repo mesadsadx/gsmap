@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teyvat 7.2 — live map</title>
+<style>
+  :root{ --bg:#0d1013; --panel:#161b22cc; --line:#2b333d; --fg:#dfe7ef; --dim:#7f8b99; --accent:#4fd6c8; --player:#ff5a7a; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}
+  #cv{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+  #cv.drag{cursor:grabbing}
+  .ui{position:fixed;z-index:5}
+  #zoomctl{top:12px;left:12px;display:flex;flex-direction:column;gap:6px}
+  .btn{width:38px;height:38px;border:1px solid var(--line);background:var(--panel);color:var(--fg);
+    border-radius:9px;font-size:18px;line-height:1;cursor:pointer;backdrop-filter:blur(6px);
+    display:flex;align-items:center;justify-content:center;user-select:none}
+  .btn:hover{border-color:var(--accent);color:var(--accent)}
+  .btn.wide{width:auto;padding:0 12px;height:34px;font-size:12px}
+  #hud{top:12px;right:12px;text-align:right;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:9px 12px;backdrop-filter:blur(6px);min-width:190px}
+  #hud b{color:var(--accent);font-weight:600}
+  #hud .row{display:flex;justify-content:space-between;gap:14px;color:var(--dim)}
+  #hud .row span:last-child{color:var(--fg)}
+  #bar{bottom:12px;left:12px;display:flex;gap:8px;align-items:center;background:var(--panel);
+    border:1px solid var(--line);border-radius:9px;padding:7px 10px;backdrop-filter:blur(6px);color:var(--dim)}
+  #bar .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent);margin-right:5px}
+  #bar .dot.p{background:var(--player)}
+  #hint{bottom:12px;right:12px;color:var(--dim);font-size:11px;text-align:right;opacity:.7}
+  #load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:9;
+    background:var(--bg);color:var(--dim);font-size:14px;transition:opacity .4s}
+  #calibpanel{top:12px;left:64px;width:330px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:10px 12px;backdrop-filter:blur(6px);display:none;
+    max-height:calc(100vh - 24px);overflow:auto}
+  #calibpanel.on{display:block}
+  #calibpanel h3{margin:0 0 6px;font-size:12px;color:var(--accent);font-weight:600}
+  #calibpanel p{margin:0 0 8px;color:var(--dim);font-size:11px;line-height:1.45}
+  #calibpanel .pt{color:var(--fg);font-size:11px}
+  #calibpanel .pt .r{color:var(--dim)}
+  #calibpanel .row2{display:flex;gap:6px;margin-top:8px}
+  #calibpanel button{border:1px solid var(--line);background:#0d1013;color:var(--fg);
+    border-radius:7px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer}
+  #calibpanel button:hover{border-color:var(--accent);color:var(--accent)}
+  #cv.calib{cursor:crosshair}
+  #diagpanel{top:12px;left:64px;width:470px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:10px 12px;backdrop-filter:blur(6px);display:none;
+    max-height:calc(100vh - 24px);overflow:auto}
+  #diagpanel.on{display:block}
+  #diagpanel h3{margin:0 0 6px;font-size:12px;color:var(--accent);font-weight:600}
+  #diagpanel .coef{font-size:10px;color:var(--dim);white-space:pre;margin-bottom:8px}
+  #diagpanel table{width:100%;border-collapse:collapse;font-size:10px}
+  #diagpanel th{color:var(--accent);font-weight:600;text-align:left;padding:2px 3px;border-bottom:1px solid var(--line)}
+  #diagpanel td{padding:2px 3px;border-bottom:1px solid #222a33;vertical-align:top}
+  #diagpanel td.num{white-space:nowrap;color:var(--fg)}
+  #diagpanel td.dim{color:var(--dim)}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="zoomctl" class="ui">
+  <button class="btn" id="zin"  title="Приблизить">+</button>
+  <button class="btn" id="zout" title="Отдалить">−</button>
+  <button class="btn" id="fit"  title="Вписать" style="font-size:13px">⌂</button>
+  <button class="btn wide" id="calibbtn" title="Калибровка мира→карта">калибр</button>
+  <button class="btn wide" id="diagbtn" title="Диагностика координат">диаг</button>
+</div>
+
+<div id="calibpanel" class="ui">
+  <h3>Калибровка карты</h3>
+  <p>Встань на телепорт/статую, наведи зум и кликни туда же на карте. Повтори на 3 дальних точках. 1 клик = сдвиг; 3+ = точный аффин (least squares).</p>
+  <div id="calibpts"></div>
+  <div class="row2">
+    <button id="calibreset">сброс</button>
+    <button id="calibcopy">копир</button>
+    <button id="calibsave">скачать</button>
+  </div>
+</div>
+
+<div id="diagpanel" class="ui">
+  <h3>Диагностика координат</h3>
+  <div class="coef" id="diagcoef">—</div>
+  <div id="diagbody"><p style="margin:0;color:var(--dim);font-size:11px">нет данных</p></div>
+  <div class="row2"><button id="diagcopy">копир в консоль</button></div>
+</div>
+
+<div id="hud" class="ui">
+  <div class="row"><span>zoom</span><span id="hzoom">—</span></div>
+  <div class="row"><span>курсор</span><span id="hcur">—</span></div>
+  <div class="row"><span>метки</span><span id="hmark">0</span></div>
+  <div class="row"><span>игрок</span><span id="hplay">нет</span></div>
+</div>
+
+<div id="bar" class="ui">
+  <span><span class="dot"></span>сущности</span>
+  <span><span class="dot p"></span>игрок</span>
+</div>
+<div id="hint" class="ui">drag — панорама · wheel — зум · ⌂ — вписать</div>
+<div id="load">загрузка карты…</div>
+
+<script>
+"use strict";
+const MAP_SRC = "maps/teyvat_7.2.webp";
+const POLL_MS = 500;
+
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const $ = id => document.getElementById(id);
+
+let img = null, IW = 0, IH = 0;
+let view = { s: 0.1, ox: 0, oy: 0 };
+let dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+let markers = [];
+let player = null;
+let transform = null;               // {a,b,c,d,e,f}: px=a*wx+b*wz+c ; py=d*wx+e*wz+f
+let baseTransform = null;           // transform.json как есть = "до калибровки"
+let playerWorld = null;             // {wx,wz,yaw} как читает бэкенд
+let calib = { active:false, pts:[] }; // {wx,wz,px,py}
+let pointer = null;                 // screen coords
+
+function resize(){
+  dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  cv.width  = Math.floor(innerWidth  * dpr);
+  cv.height = Math.floor(innerHeight * dpr);
+  draw();
+}
+window.addEventListener("resize", resize);
+
+function fit(){
+  if(!img) return;
+  const k = Math.min(innerWidth / IW, innerHeight / IH) * 0.92;
+  view.s = k;
+  view.ox = (innerWidth  - IW * k) / 2;
+  view.oy = (innerHeight - IH * k) / 2;
+  draw();
+}
+
+function screenToImg(x,y){ return { x:(x - view.ox)/view.s, y:(y - view.oy)/view.s }; }
+function imgToScreen(x,y){ return { x:x*view.s + view.ox, y:y*view.s + view.oy }; }
+
+function zoomAt(sx, sy, factor){
+  const before = screenToImg(sx, sy);
+  view.s = Math.max(0.02, Math.min(8, view.s * factor));
+  // keep the image point under cursor fixed
+  view.ox = sx - before.x * view.s;
+  view.oy = sy - before.y * view.s;
+  draw();
+}
+
+function worldToPixel(wx, wz){
+  if(!transform) return null;
+  const {a,b,c,d,e,f} = transform;
+  return { x: a*wx + b*wz + c, y: d*wx + e*wz + f };
+}
+
+// ---- input ----
+let dragging=false, lx=0, ly=0, moved=false;
+cv.addEventListener("pointerdown", e=>{
+  dragging=true; moved=false; lx=e.clientX; ly=e.clientY;
+  cv.classList.add("drag"); cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener("pointermove", e=>{
+  pointer = { x:e.clientX, y:e.clientY };
+  if(dragging){
+    const dx=e.clientX-lx, dy=e.clientY-ly;
+    if(Math.abs(dx)+Math.abs(dy) > 2) moved=true;
+    view.ox += dx; view.oy += dy; lx=e.clientX; ly=e.clientY;
+    draw();
+  }
+  updateHud();
+});
+cv.addEventListener("pointerup", e=>{
+  dragging=false; cv.classList.remove("drag");
+  if(calib.active && !moved) addCalibPoint(e.clientX, e.clientY);
+});
+cv.addEventListener("pointercancel", ()=>{ dragging=false; cv.classList.remove("drag"); });
+cv.addEventListener("wheel", e=>{
+  e.preventDefault();
+  const f = Math.pow(1.0015, -e.deltaY);
+  zoomAt(e.clientX, e.clientY, f);
+}, {passive:false});
+
+$("zin").onclick  = ()=> zoomAt(innerWidth/2, innerHeight/2, 1.4);
+$("zout").onclick = ()=> zoomAt(innerWidth/2, innerHeight/2, 1/1.4);
+$("fit").onclick  = fit;
+
+// keyboard
+window.addEventListener("keydown", e=>{
+  if(e.key==="+"||e.key==="=") zoomAt(innerWidth/2,innerHeight/2,1.25);
+  if(e.key==="-"||e.key==="_") zoomAt(innerWidth/2,innerHeight/2,1/1.25);
+  if(e.key==="0"||e.key.toLowerCase()==="f") fit();
+});
+
+// ---- render ----
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,innerWidth,innerHeight);
+  if(img){
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
+  }
+  // markers
+  for(const m of markers){
+    const sp = imgToScreen(m.px, m.py);
+    if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI*2);
+    ctx.fillStyle = m.color || "#4fd6c8";
+    ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+    if(m.label && view.s > 0.25){
+      ctx.font = "12px ui-monospace,monospace";
+      ctx.fillStyle = "rgba(223,231,239,.9)";
+      ctx.fillText(m.label, sp.x + 8, sp.y + 4);
+    }
+  }
+  // player
+  if(player){
+    const sp = imgToScreen(player.px, player.py);
+    // heading
+    if(typeof player.yaw === "number"){
+      const r = 18, a = player.yaw * Math.PI/180;
+      ctx.beginPath(); ctx.moveTo(sp.x,sp.y);
+      ctx.lineTo(sp.x + Math.sin(a)*r, sp.y - Math.cos(a)*r);
+      ctx.strokeStyle="#ff5a7a"; ctx.lineWidth=2.5; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(sp.x,sp.y,7,0,Math.PI*2);
+    ctx.fillStyle="#ff5a7a"; ctx.fill();
+    ctx.lineWidth=2.5; ctx.strokeStyle="#ffffff"; ctx.stroke();
+  }
+  updateHud();
+}
+
+function updateHud(){
+  $("hzoom").textContent = (view.s*100).toFixed(0)+"%";
+  $("hmark").textContent = markers.length;
+  $("hplay").textContent = player ? "да" : "нет";
+  if(pointer){
+    const p = screenToImg(pointer.x, pointer.y);
+    let s = `px ${p.x|0}, ${p.y|0}`;
+    $("hcur").textContent = s;
+  }
+}
+
+// ---- data ----
+async function loadMarkers(){
+  try{
+    const r = await fetch("markers.json", {cache:"no-store"});
+    if(!r.ok) throw 0;
+    const raw = await r.json();
+    markers = [];
+    for(const m of (Array.isArray(raw)?raw:(raw.markers||[]))){
+      let px, py;
+      if(typeof m.px === "number"){ px=m.px; py=m.py; }
+      else if(typeof m.wx === "number" && transform){
+        const p = worldToPixel(m.wx, m.wz); if(!p) continue; px=p.x; py=p.y;
+      } else continue;
+      markers.push({ px, py, wx:m.wx, wz:m.wz, type:m.type, label:m.label, color:m.color });
+    }
+    draw();
+  }catch(e){ /* no markers yet */ }
+}
+
+async function loadTransform(){
+  try{
+    const r = await fetch("transform.json", {cache:"no-store"});
+    if(r.ok){ const t = await r.json(); baseTransform = t; transform = t; }
+  }catch(e){}
+}
+
+async function pollPlayer(){
+  try{
+    const r = await fetch("player.json", {cache:"no-store"});
+    if(r.ok){
+      const p = await r.json();
+      if(typeof p.wx === "number"){
+        playerWorld = { wx:p.wx, wz:p.wz, yaw:p.yaw };
+      }
+      let px, py;
+      if(typeof p.px === "number"){ px=p.px; py=p.py; }
+      else if(typeof p.wx === "number" && transform){
+        const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; }
+      }
+      if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; }
+    }
+  }catch(e){ /* offline -> keep last */ }
+  if($("diagpanel").classList.contains("on")) renderDiag();
+  draw();
+}
+
+// ---- calibration ----
+const CALIB_KEY = "gsmap.calib.v1";
+const TRANSFORM_KEY = "gsmap.transform.v1";
+
+function solve3(A, y){
+  // A: 3x3, y: 3 -> x (Gaussian elimination with partial pivot)
+  const M = A.map((row,i)=>[...row, y[i]]);
+  for(let c=0;c<3;c++){
+    let p=c;
+    for(let r=c+1;r<3;r++) if(Math.abs(M[r][c])>Math.abs(M[p][c])) p=r;
+    if(Math.abs(M[p][c])<1e-9) return null;
+    [M[c],M[p]]=[M[p],M[c]];
+    const piv=M[c][c];
+    for(let k=c;k<4;k++) M[c][k]/=piv;
+    for(let r=0;r<3;r++){ if(r===c) continue;
+      const f=M[r][c];
+      for(let k=c;k<4;k++) M[r][k]-=f*M[c][k];
+    }
+  }
+  return [M[0][3], M[1][3], M[2][3]];
+}
+
+function fitAffine(pts){
+  if(pts.length>=3){
+    // full affine: px=a*wx+b*wz+c ; py=d*wx+e*wz+f
+    const XtX=[[0,0,0],[0,0,0],[0,0,0]], XtXy=[0,0], XtYy=[0,0];
+    // accumulate normal equations for both axes at once
+    const bx=[0,0,0], by=[0,0,0];
+    for(const p of pts){
+      const v=[p.wx,p.wz,1];
+      for(let i=0;i<3;i++){
+        for(let j=0;j<3;j++) XtX[i][j]+=v[i]*v[j];
+        bx[i]+=v[i]*p.px; by[i]+=v[i]*p.py;
+      }
+    }
+    const sx=solve3(XtX, bx), sy=solve3(XtX, by);
+    if(!sx||!sy) return null;
+    return {a:sx[0],b:sx[1],c:sx[2],d:sy[0],e:sy[1],f:sy[2]};
+  }
+  if(pts.length===2){
+    // axis-aligned: px=b*wz+c ; py=d*wx+f
+    const [p1,p2]=pts;
+    const dz=p2.wz-p1.wz, dx=p2.wx-p1.wx;
+    if(Math.abs(dz)<1e-6 || Math.abs(dx)<1e-6) return null;
+    const b=(p2.px-p1.px)/dz, c=p1.px-b*p1.wz;
+    const d=(p2.py-p1.py)/dx, f=p1.py-d*p1.wx;
+    return {a:0,b,c,d,e:0,f};
+  }
+  return null;
+}
+
+function residuals(t, pts){
+  return pts.map(p=>({
+    dx: (t.a*p.wx+t.b*p.wz+t.c) - p.px,
+    dy: (t.d*p.wx+t.e*p.wz+t.f) - p.py,
+  }));
+}
+
+function applyTransform(t, persist=true){
+  transform = t;
+  if(persist) localStorage.setItem(TRANSFORM_KEY, JSON.stringify(t));
+  loadMarkers();
+  if(playerWorld){ const q=worldToPixel(playerWorld.wx,playerWorld.wz); if(q) player={px:q.x,py:q.y,yaw:playerWorld.yaw}; }
+  draw();
+}
+
+function renderCalib(){
+  const el=$("calibpts");
+  if(!calib.pts.length){ el.innerHTML='<p style="margin:0;color:var(--dim);font-size:11px">точек пока нет. 1 клик — сдвиг; 3+ — точный аффин.</p>'; return; }
+  const t=fitAffine(calib.pts);
+  const r = t ? residuals(t, calib.pts) : null;
+  let html="";
+  calib.pts.forEach((p,i)=>{
+    const res = r ? ` <span class="r">Δ ${r[i].dx.toFixed(1)},${r[i].dy.toFixed(1)}</span>` : "";
+    html+=`<div class="pt">#${i+1} <span class="r">wx ${p.wx.toFixed(1)} wz ${p.wz.toFixed(1)} → ${p.px|0},${p.py|0}</span>${res}</div>`;
+  });
+  if(t){
+    const max=Math.max(...r.map(q=>Math.hypot(q.dx,q.dy)));
+    html+=`<div class="pt" style="margin-top:6px">невязка max <span class="r">${max.toFixed(1)} px</span></div>`;
+    html+=`<div class="pt r" style="margin-top:4px;font-size:10px;white-space:pre">a ${t.a.toFixed(6)}  b ${t.b.toFixed(6)}  c ${t.c.toFixed(1)}
+d ${t.d.toFixed(6)}  e ${t.e.toFixed(6)}  f ${t.f.toFixed(1)}</div>`;
+  } else if(calib.pts.length===1){
+    html+=`<div class="pt" style="margin-top:6px">сдвиг применён <span class="r">(1 точка)</span></div>`;
+  }
+  el.innerHTML=html;
+}
+
+function addCalibPoint(sx, sy){
+  if(!playerWorld){ $("calibpts").innerHTML='<p style="margin:0;color:#ff9a6a;font-size:11px">нет player.json — бэкенд не пишет позицию</p>'; return; }
+  const img=screenToImg(sx, sy);
+  calib.pts.push({ wx:playerWorld.wx, wz:playerWorld.wz, px:img.x, py:img.y });
+  localStorage.setItem(CALIB_KEY, JSON.stringify(calib.pts));
+  if(calib.pts.length===1 && transform){
+    // одна точка -> только сдвиг (масштаб/оси уже проверены)
+    const cur = worldToPixel(playerWorld.wx, playerWorld.wz);
+    applyTransform({ ...transform, c: transform.c + (img.x - cur.x), f: transform.f + (img.y - cur.y) });
+  } else {
+    const t=fitAffine(calib.pts);
+    if(t) applyTransform(t);
+  }
+  renderCalib();
+}
+
+function toggleCalib(){
+  calib.active=!calib.active;
+  $("calibpanel").classList.toggle("on", calib.active);
+  cv.classList.toggle("calib", calib.active);
+  $("calibbtn").style.borderColor = calib.active ? "var(--accent)" : "";
+  if(calib.active){ $("diagpanel").classList.remove("on"); $("diagbtn").style.borderColor=""; renderCalib(); }
+}
+
+function downloadTransform(){
+  const t=fitAffine(calib.pts) || transform;
+  if(!t){ return; }
+  const out={ _note:"px=a*wx+b*wz+c ; py=d*wx+e*wz+f",
+    a:+t.a.toFixed(8), b:+t.b.toFixed(8), c:+t.c.toFixed(4),
+    d:+t.d.toFixed(8), e:+t.e.toFixed(8), f:+t.f.toFixed(4) };
+  const blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download="transform.json"; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+}
+
+$("calibbtn").onclick=toggleCalib;
+$("calibreset").onclick=()=>{
+  calib.pts=[]; localStorage.removeItem(CALIB_KEY); localStorage.removeItem(TRANSFORM_KEY);
+  transform=null; renderCalib();
+  loadTransform().then(()=>{
+    loadMarkers();
+    if(playerWorld){ const q=worldToPixel(playerWorld.wx,playerWorld.wz); if(q) player={px:q.x,py:q.y,yaw:playerWorld.yaw}; }
+    draw();
+  });
+};
+$("calibsave").onclick=downloadTransform;
+$("calibcopy").onclick=async ()=>{
+  const t=fitAffine(calib.pts)||transform; if(!t) return;
+  const out={a:+t.a.toFixed(8),b:+t.b.toFixed(8),c:+t.c.toFixed(4),
+             d:+t.d.toFixed(8),e:+t.e.toFixed(8),f:+t.f.toFixed(4)};
+  const s=JSON.stringify(out);
+  try{ await navigator.clipboard.writeText(s); $("calibcopy").textContent="ок"; setTimeout(()=>$("calibcopy").textContent="копир",900); }
+  catch(e){ prompt("скопируй коэффициенты:", s); }
+};
+
+// ---- diagnostics: raw world coords + pixel before/after calibration ----
+function proj(t, wx, wz){
+  return { x: t.a*wx + t.b*wz + t.c, y: t.d*wx + t.e*wz + t.f };
+}
+
+function diagRows(n=8){
+  const bt = baseTransform, cur = transform;
+  const out = [];
+  if(!bt || !cur || !playerWorld) return out;
+  const pw = playerWorld;
+  const near = markers
+    .filter(m => typeof m.wx === "number" && typeof m.wz === "number")
+    .map(m => ({ m, d: Math.hypot(m.wx - pw.wx, m.wz - pw.wz) }))
+    .sort((a,b) => a.d - b.d)
+    .slice(0, n);
+  const p0 = proj(bt, pw.wx, pw.wz), p1 = proj(cur, pw.wx, pw.wz);
+  out.push({ who:"ИГРОК", wx:pw.wx, wz:pw.wz, d:0, p0, p1,
+             dx:p1.x-p0.x, dy:p1.y-p0.y });
+  for(const {m,d} of near){
+    const a = proj(bt, m.wx, m.wz), b = proj(cur, m.wx, m.wz);
+    out.push({ who:m.type||"?", cid:m.wx, wx:m.wx, wz:m.wz, d, p0:a, p1:b,
+               dx:b.x-a.x, dy:b.y-a.y });
+  }
+  return out;
+}
+
+function diagText(){
+  const rows = diagRows(8);
+  const bt = baseTransform, cur = transform;
+  const L = [];
+  L.push("=== gsmap diag ===");
+  if(bt)  L.push(`base transform.json : a ${bt.a.toFixed(6)} b ${bt.b.toFixed(6)} c ${bt.c.toFixed(2)} | d ${bt.d.toFixed(6)} e ${bt.e.toFixed(6)} f ${bt.f.toFixed(2)}`);
+  if(cur) L.push(`current (калибр)   : a ${cur.a.toFixed(6)} b ${cur.b.toFixed(6)} c ${cur.c.toFixed(2)} | d ${cur.d.toFixed(6)} e ${cur.e.toFixed(6)} f ${cur.f.toFixed(2)}`);
+  if(!bt||!cur||!playerWorld){ L.push("нет playerWorld/transform"); return L.join("\n"); }
+  L.push("who      wx         wz         dist   px_before     px_after      Δ");
+  for(const r of rows){
+    L.push(
+      `${(r.who+"      ").slice(0,7)} ${r.wx.toFixed(2).padStart(9)} ${r.wz.toFixed(2).padStart(9)} ${r.d.toFixed(0).padStart(5)} `+
+      `${(r.p0.x|0)},${(r.p0.y|0)}`.padEnd(14)+
+      `${(r.p1.x|0)},${(r.p1.y|0)}`.padEnd(14)+
+      `${(r.dx|0)},${(r.dy|0)}`);
+  }
+  const same = rows.every(r => Math.abs(r.dx - rows[0].dx) < 1.5 && Math.abs(r.dy - rows[0].dy) < 1.5);
+  L.push(same ? "Δ одинаков у всех → калибровка применена РАВНОМЕРНО (сдвиг)" :
+                "Δ РАЗНЫЙ у точек → калибровка неоднородна (аффин) или баг проекции");
+  return L.join("\n");
+}
+
+function renderDiag(){
+  const el = $("diagbody");
+  const bt = baseTransform, cur = transform;
+  $("diagcoef").textContent =
+    (bt ? `base b=${bt.b.toFixed(5)} d=${bt.d.toFixed(5)}` : "base —") + "   |   " +
+    (cur ? `cur b=${cur.b.toFixed(5)} d=${cur.d.toFixed(5)}` : "cur —");
+  if(!bt || !cur || !playerWorld){
+    el.innerHTML = '<p style="margin:0;color:var(--dim);font-size:11px">нет player.json / transform</p>';
+    return;
+  }
+  const rows = diagRows(8);
+  let html = '<table><tr><th>кто</th><th>wx / wz (мир)</th><th>м</th><th>px до</th><th>px после</th><th>Δ px</th></tr>';
+  for(const r of rows){
+    html += `<tr><td>${r.who}${r.cid?`<br><span class="dim">cid ${r.cid}</span>`:""}</td>`+
+      `<td class="num">${r.wx.toFixed(1)}<br>${r.wz.toFixed(1)}</td>`+
+      `<td class="dim">${r.d.toFixed(0)}</td>`+
+      `<td class="num">${r.p0.x|0},${r.p0.y|0}</td>`+
+      `<td class="num">${r.p1.x|0},${r.p1.y|0}</td>`+
+      `<td class="num">${r.dx|0},${r.dy|0}</td></tr>`;
+  }
+  const same = rows.every(r => Math.abs(r.dx - rows[0].dx) < 1.5 && Math.abs(r.dy - rows[0].dy) < 1.5);
+  html += `</table><p style="margin:6px 0 0;font-size:10px;color:${same?'#6ee787':'#ff9a6a'}">`+
+    (same ? "Δ одинаков у всех → сдвиг применён равномерно" : "Δ разный → неоднородная калибровка/баг")+`</p>`;
+  el.innerHTML = html;
+}
+
+function toggleDiag(){
+  const on = !$("diagpanel").classList.contains("on");
+  $("diagpanel").classList.toggle("on", on);
+  $("diagbtn").style.borderColor = on ? "var(--accent)" : "";
+  if(on){ if(calib.active) toggleCalib(); renderDiag(); }
+}
+
+$("diagbtn").onclick = toggleDiag;
+$("diagcopy").onclick = ()=>{ const s = diagText(); console.log(s); $("diagcopy").textContent="в консоли"; setTimeout(()=>$("diagcopy").textContent="копир в консоль",1000); };
+
+// ---- boot ----
+function boot(){
+  img = new Image();
+  img.onload = ()=>{
+    IW = img.naturalWidth; IH = img.naturalHeight;
+    fit();
+    const l = $("load"); l.style.opacity = 0; setTimeout(()=>l.remove(), 450);
+    try{ const saved=JSON.parse(localStorage.getItem(CALIB_KEY)||"[]"); if(Array.isArray(saved)) calib.pts=saved; }catch(e){}
+    let savedT=null;
+    try{ savedT=JSON.parse(localStorage.getItem(TRANSFORM_KEY)||"null"); }catch(e){}
+    loadTransform().then(()=>{
+      if(savedT && typeof savedT.c==="number"){ transform=savedT; }
+      else if(calib.pts.length>=2){ const t=fitAffine(calib.pts); if(t) transform=t; }
+      loadMarkers();
+    });
+    pollPlayer();
+    setInterval(pollPlayer, POLL_MS);
+    setInterval(loadMarkers, POLL_MS);   // сущности тоже живые и всегда по текущему transform
+  };
+  img.onerror = ()=>{ $("load").textContent = "не загрузилась карта: "+MAP_SRC; };
+  img.src = MAP_SRC;
+}
+
+// hooks for future backend / console calibration
+window.gsmap = {
+  setMarkers(a){ markers = a.map(m=>({px:m.px,py:m.py,label:m.label,color:m.color})); draw(); },
+  setPlayer(p){ player = p ? {px:p.px,py:p.py,yaw:p.yaw} : null; draw(); },
+  screenToImg, imgToScreen, worldToPixel,
+  get view(){ return view; },
+  get transform(){ return transform; },
+  get calib(){ return calib; },
+  fitAffine, applyTransform,
+};
+
+resize();
+boot();
+</script>
+</body>
+</html>

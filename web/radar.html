@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genshin 7.2 — радар</title>
+<style>
+  :root{ --bg:#0b0e11; --panel:#161b22cc; --line:#2b333d; --fg:#dfe7ef; --dim:#7f8b99;
+         --player:#ff5a7a; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);overflow:hidden;
+    font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  #cv{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
+  .ui{position:fixed;z-index:5}
+  #hud{top:12px;right:12px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:9px 12px;backdrop-filter:blur(6px);min-width:210px}
+  #hud .row{display:flex;justify-content:space-between;gap:14px;color:var(--dim)}
+  #hud .row span:last-child{color:var(--fg)}
+  #hud b{color:#4fd6c8}
+  #legend{bottom:12px;left:12px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:8px 10px;backdrop-filter:blur(6px);color:var(--dim)}
+  #legend label{display:flex;align-items:center;gap:7px;cursor:pointer;margin:2px 0}
+  #legend .dot{width:9px;height:9px;border-radius:50%}
+  #hint{bottom:12px;right:12px;color:var(--dim);font-size:11px;text-align:right;opacity:.7}
+  #status{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    color:var(--dim);font-size:14px;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hud" class="ui">
+  <div class="row"><span>мир</span><span id="hpos">—</span></div>
+  <div class="row"><span>yaw</span><span id="hyaw">—</span></div>
+  <div class="row"><span>радиус</span><span id="hrange">—</span></div>
+  <div class="row"><span>меток</span><span id="hcount">0</span></div>
+  <div class="row"><span>статус</span><span id="hstat">—</span></div>
+</div>
+<div id="legend" class="ui"></div>
+<div id="hint" class="ui">wheel — масштаб · перетаскивание — сдвиг · 0 — центр</div>
+<div id="status">ждём бэкенд…</div>
+
+<script>
+"use strict";
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const $ = id => document.getElementById(id);
+const POLL = 200;
+
+const TYPES = [
+  {k:"gadget",  c:"#ffd24a", name:"гаджет/сундук"},
+  {k:"monster", c:"#ff5a5a", name:"монстр"},
+  {k:"npc",     c:"#6ee787", name:"NPC"},
+  {k:"avatar",  c:"#59d0ff", name:"аватар"},
+  {k:"special", c:"#b58bff", name:"спец"},
+  {k:"other",   c:"#8b97a5", name:"прочее"},
+];
+const visible = Object.fromEntries(TYPES.map(t=>[t.k, true]));
+
+let dpr = 1;
+let player = null, markers = [], ts = 0;
+let scale = 2.2;                 // px per meter
+let pan = {x:0, y:0};            // screen offset from center
+let dragging=false, lx=0, ly=0;
+
+function resize(){
+  dpr = Math.max(1, Math.min(2, devicePixelRatio||1));
+  cv.width = Math.floor(innerWidth*dpr);
+  cv.height = Math.floor(innerHeight*dpr);
+  draw();
+}
+addEventListener("resize", resize);
+
+cv.addEventListener("pointerdown", e=>{ dragging=true; lx=e.clientX; ly=e.clientY; });
+addEventListener("pointerup", ()=> dragging=false);
+addEventListener("pointermove", e=>{
+  if(!dragging) return;
+  pan.x += e.clientX-lx; pan.y += e.clientY-ly; lx=e.clientX; ly=e.clientY; draw();
+});
+cv.addEventListener("wheel", e=>{
+  e.preventDefault();
+  const f = Math.pow(1.0015, -e.deltaY);
+  scale = Math.max(0.2, Math.min(40, scale*f));
+  draw();
+}, {passive:false});
+addEventListener("keydown", e=>{ if(e.key==="0"){ pan={x:0,y:0}; draw(); } });
+
+function worldToScreen(wx, wz){
+  // north up: +x -> right, +z -> down (Genshin z grows south)
+  return {
+    x: innerWidth/2 + pan.x + (wx - player.wx)*scale,
+    y: innerHeight/2 + pan.y + (wz - player.wz)*scale,
+  };
+}
+
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,innerWidth,innerHeight);
+  const cx = innerWidth/2 + pan.x, cy = innerHeight/2 + pan.y;
+
+  // range rings
+  const range = Math.min(innerWidth, innerHeight)/2 / scale;
+  for(const m of [25,50,100,200,400,800]){
+    const r = m*scale;
+    if(r < 18 || r > Math.hypot(innerWidth,innerHeight)) continue;
+    ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2);
+    ctx.strokeStyle = "rgba(79,214,200,.10)"; ctx.lineWidth=1; ctx.stroke();
+    ctx.fillStyle = "rgba(127,139,153,.55)"; ctx.font="10px ui-monospace,monospace";
+    ctx.fillText(m+"m", cx+3, cy-r+11);
+  }
+  // crosshair
+  ctx.strokeStyle="rgba(79,214,200,.18)"; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(cx-12,cy); ctx.lineTo(cx+12,cy);
+  ctx.moveTo(cx,cy-12); ctx.lineTo(cx,cy+12); ctx.stroke();
+
+  if(!player) return;
+
+  // entities
+  for(const m of markers){
+    if(!visible[m.type]) continue;
+    const s = worldToScreen(m.wx, m.wz);
+    if(s.x<-20||s.y<-20||s.x>innerWidth+20||s.y>innerHeight+20) continue;
+    ctx.beginPath(); ctx.arc(s.x,s.y,3.4,0,Math.PI*2);
+    ctx.fillStyle = m.color || "#8b97a5"; ctx.fill();
+    ctx.lineWidth=1; ctx.strokeStyle="rgba(0,0,0,.6)"; ctx.stroke();
+  }
+
+  // player
+  ctx.beginPath(); ctx.arc(cx,cy,7,0,Math.PI*2);
+  ctx.fillStyle="#ff5a7a"; ctx.fill();
+  ctx.lineWidth=2; ctx.strokeStyle="#fff"; ctx.stroke();
+  if(typeof player.yaw === "number"){
+    const a = player.yaw*Math.PI/180;
+    ctx.beginPath(); ctx.moveTo(cx,cy);
+    ctx.lineTo(cx + Math.sin(a)*20, cy - Math.cos(a)*20);
+    ctx.strokeStyle="#ff5a7a"; ctx.lineWidth=2.5; ctx.stroke();
+  }
+
+  $("hpos").textContent = `${player.wx.toFixed(0)}, ${player.wz.toFixed(0)}`;
+  $("hyaw").textContent = (typeof player.yaw==="number") ? player.yaw.toFixed(0)+"°" : "—";
+  $("hrange").textContent = range.toFixed(0)+"m";
+  const shown = markers.filter(m=>visible[m.type]).length;
+  $("hcount").textContent = `${shown}/${markers.length}`;
+  $("hstat").textContent = ts ? ((Date.now()-ts)/1000).toFixed(1)+"s" : "—";
+}
+
+function buildLegend(){
+  const el = $("legend"); el.innerHTML="";
+  for(const t of TYPES){
+    const lab=document.createElement("label");
+    const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=true;
+    cb.onchange=()=>{ visible[t.k]=cb.checked; draw(); };
+    const dot=document.createElement("span"); dot.className="dot"; dot.style.background=t.c;
+    const tx=document.createElement("span"); tx.textContent=t.name;
+    lab.append(cb,dot,tx); el.append(lab);
+  }
+}
+
+async function poll(){
+  try{
+    const [pr,mr] = await Promise.all([
+      fetch("player.json",{cache:"no-store"}).then(r=>r.json()),
+      fetch("markers.json",{cache:"no-store"}).then(r=>r.json()),
+    ]);
+    if(typeof pr.wx === "number"){
+      player = {wx:pr.wx, wz:pr.wz, yaw:pr.yaw};
+      $("status").style.display="none";
+    } else {
+      player = null;
+      $("status").style.display="flex";
+      $("status").textContent = "нет данных мира (игра/бэкенд)";
+    }
+    if(Array.isArray(mr.markers)){ markers = mr.markers; ts = mr.ts || Date.now(); }
+  }catch(e){
+    $("status").style.display="flex";
+    $("status").textContent = "нет связи с player.json / markers.json";
+  }
+  draw();
+}
+
+resize(); buildLegend(); poll();
+setInterval(poll, POLL);
+</script>
+</body>
+</html>
