@@ -1,0 +1,22 @@
+NOTICE
+
+This project is an unofficial, non-commercial tool. It is not affiliated with,
+endorsed by, or sponsored by HoYoverse / miHoYo / Cognosphere.
+
+Third-party assets and data that this project can fetch or use locally are the
+property of their respective owners:
+
+  - Genshin Impact map tiles/image, icons, and interactive-map point data
+    are © HoYoverse. All rights reserved.
+  - These assets are NOT distributed in this repository and are NOT covered by
+    the MIT license that applies to the source code here.
+  - The map image and point data are obtained by the user at runtime from
+    publicly reachable HoYoverse endpoints (see fetch_points.py and the README)
+    and are used locally at the user's own discretion and risk.
+
+The MIT license in LICENSE applies only to the original source code authored
+for this project.
+
+The software reads process memory strictly read-only and is provided for
+personal, educational, and interoperability purposes. Use of any third-party
+service is subject to that service's own terms.

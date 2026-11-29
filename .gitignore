@@ -6,6 +6,10 @@ __pycache__/
 web/player.json
 web/markers.json
 
+# third-party data — not redistributed (see NOTICE)
+web/points.json
+web/maps/*.webp
+
 # large derived data — regenerate locally (see README "Большие данные")
 dump_index.sqlite
 Dump/

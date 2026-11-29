@@ -12,6 +12,7 @@
 | Файл | Назначение |
 |---|---|
 | `gsmap-live.py` | основной ридер: arena → InLevelManagers → `LFEMMJADHPE` → игрок + список сущностей; пишет `web/player.json`, `web/markers.json` |
+| `fetch_points.py` | выгрузка статических точек интерактивной карты → `web/points.json` (в мировых координатах) |
 | `probe_managers.py` | зонд реестра менеджеров (поиск классов) |
 | `probe_entity.py` | разовый зонд configID по сущностям |
 | `dumpindex.py` | индексатор дампа Il2CppDumper (`dump.cs`) в SQLite |
@@ -73,6 +74,25 @@ https://api-takumi.mihoyo.com/common/map_user/ys_obc/v1/map/info?map_id=2&app_sn
 (least squares, невязки по точкам). Кнопка **«диаг»** показывает сырые мировые
 координаты игрока и ближайших сущностей и их пиксели **до и после** калибровки.
 
+## Слой статических точек
+
+`fetch_points.py` тянет `map/point/list` (map_id=2), конвертирует `(x_pos,y_pos)`
+в мировые координаты (`wx = -y_pos + 2329.94`, `wz = -x_pos - 749.91`) и пишет
+`web/points.json` (`{labels:{id:имя}, points:[{wx,wz,l,a,z}]}`). Веб-карта
+проецирует их тем же `transform`, что и живые сущности, отдельным слоем.
+
+- ~90 332 точки, 722 категории (`label_id` → китайское имя из `label_list`),
+  9 `area_id`, 4 `z_level` (0 — поверхность, 1–3 — подземные уровни Сумеру и др.).
+- Проверка: 99.7% точек и 99.5% сундуков ложатся на сушу под текущим `transform`.
+- Кнопка **«слои»**: статика / живые сущности / игрок, фильтры по `area_id`,
+  `z_level` и категориям (поиск + чекбоксы). Статика рисуется под живыми
+  маркерами с децимацией по зуму.
+
+```bash
+python3 fetch_points.py            # из сети
+python3 fetch_points.py --from saved_point_list.json   # из сохранённого ответа
+```
+
 ## Запуск
 
 ```bash
@@ -94,17 +114,25 @@ MCP (stdio), пример регистрации в клиенте:
   "args": ["/path/to/gsmap-mcp.py"] } } }
 ```
 
-## Большие данные (в репозиторий не входят)
+## Большие и сторонние данные (в репозиторий не входят)
 
-`dump_index.sqlite` (~132 MB) и `Dump/` (`Assembly-CSharp.txt` ~76 MB) — производные,
-превышают лимит GitHub. Генерируются локально:
+`dump_index.sqlite` (~132 MB), `Dump/` (`Assembly-CSharp.txt` ~76 MB),
+`web/points.json` (~5 MB) и `web/maps/*.webp` (карта, ~26 MB) — производные/сторонние,
+не коммитятся. Генерируются/добываются локально:
 
 ```bash
 python3 dumpindex.py build Dump/Assembly-CSharp.txt dump_index.sqlite
+python3 fetch_points.py
 ```
 
 Сам дамп получается через Il2CppDumper из `GameAssembly.dll` + `global-metadata.dat`
 версии 7.2.0. Ключевые структуры/смещения вынесены в `structures_7_2_0.json`.
+
+## Лицензия
+
+Код — **MIT** (см. `LICENSE`). Карта Тейвата, иконки и данные точек принадлежат
+**HoYoverse** и **не** покрываются MIT — они не входят в репозиторий, используются
+локально (см. `NOTICE`). Соблюдайте условия HoYoverse при распространении.
 
 ## Ограничения
 
