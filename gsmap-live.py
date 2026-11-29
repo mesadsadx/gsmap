@@ -9,11 +9,22 @@ gsmap-live.py — read-only живой ридер мира Genshin 7.2.0.
     arena            = u64(base + 0x586B480)
     _inLevelManagers = u64(arena + 0x6DA0)      List<InLevelManager>
     entity-manager   = элемент списка с именем класса LFEMMJADHPE
-    player_entity    = u64(mgr + 0x78)
     entity_list      = u64(mgr + 0x188)          List<GCGEJOPPGAE>
     entity.pos       = +0x354 (Vector3)
     entity.rot       = +0x430 (Quaternion, PEBCNOEKHKP)
     entity.configID  = +0x48C (uint)  (HIFGCDAPPNG getter 0x8DA5F60)
+
+Позиция игрока (подтверждена на движении 2026-11-29, 57 ед. хода):
+    player-anchor    = u64(класс ALBPNDBDGPM) + 0x200   Vector3, мировая точка персонажа
+    (дубль: класс KFINCLCDAJA + 0x2A0 — то же значение бит-в-бит)
+    camera           = ALBPNDBDGPM + 0x20C == LFEMMJADHPE + 0x2D4, на 4.75 ед. позади
+
+    mgr+0x78 (IEICPOPOLNE, cid=90000006) — НЕ игрок: парковочная заглушка
+    в фиксированной точке. Из ридера убран совсем.
+
+    Пока открыта карта/инвентарь, мир не симулируется: якорь пишет (0,0,0),
+    время мира стоит. Ридер держит последнюю валидную точку (source="hold"),
+    чтобы маркер не прыгал на заглушку и не пропадал.
 
 Классификация по configID:
     1xxxxxxx — аватары/персонажи
@@ -34,11 +45,22 @@ LIST_SIZE        = 0x18
 ARR_DATA         = 0x20
 KLASS_NAME       = 0x88
 MGR_NAME         = "LFEMMJADHPE"
-OFF_PLAYER       = 0x78
 OFF_ENTITIES     = 0x188
 ENT_POS          = 0x354
 ENT_ROT          = 0x430
 ENT_CONFIGID     = 0x48C
+
+# Живой якорь персонажа. Проверено на движении: ушёл на 57.1 ед. вместе с игроком,
+# тогда как mgr+0x78 стоял. Камера (ALBPNDBDGPM+0x20C) идёт параллельно, на 4.75 позади.
+ANCHOR_MGR       = "ALBPNDBDGPM"
+ANCHOR_OFF       = 0x200
+ANCHOR_CAM       = 0x20C
+TWIN_MGR         = "KFINCLCDAJA"
+TWIN_OFF         = 0x2A0
+
+# Аватары на парковочной точке (cid 1xxxxxxx) висят в 1000 ед. от персонажа и дают
+# фантомные метки. Живые аватары всегда рядом — режем по дистанции.
+AVATAR_MAX_DIST  = 500.0
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB  = os.path.join(HERE, "web")
@@ -164,50 +186,112 @@ def yaw_from_quat(q):
                                    1.0 - 2.0 * (y * y + z * z)))
 
 
+# Курс. Когда якорь живой — берём направление камера -> персонаж: камера всегда
+# висит позади, вектор от неё к персонажу и есть куда он смотрит. Не зависит от
+# того, идёт персонаж или стоит. Если камера недоступна — по смещению между тиками.
+_HOLD = {"pos": None, "yaw": None}
+
+
+def yaw_from_camera(p, c):
+    if not p or not c:
+        return None
+    dx = p[0] - c[0]
+    dz = p[2] - c[2]
+    if dx * dx + dz * dz < 0.25:      # камера села на персонажа — угол мусорный
+        return None
+    return math.degrees(math.atan2(dx, dz))
+
+
+def yaw_from_delta(prev, cur):
+    if not prev or not cur:
+        return None
+    dx = cur[0] - prev[0]
+    dz = cur[2] - prev[2]
+    if dx * dx + dz * dz < 0.04:      # мёртвая зона 0.2 ед.
+        return _HOLD["yaw"]
+    return math.degrees(math.atan2(dx, dz))
+
+
+def is_zero(v):
+    return not v or (abs(v[0]) < 1e-3 and abs(v[1]) < 1e-3 and abs(v[2]) < 1e-3)
+
+
 def read_world(m):
     arena = m.u64(m.base + ARENA_SLOT)
     if not arena:
         return None
     mgrs = m.list_of(m.u64(arena + OFF_INLEVEL))
-    ent_mgr = None
+    ent_mgr = anchor_mgr = twin_mgr = None
     for g in mgrs:
-        if m.klass_name(g) == MGR_NAME:
+        n = m.klass_name(g)
+        if n == MGR_NAME:
             ent_mgr = g
-            break
+        elif n == ANCHOR_MGR:
+            anchor_mgr = g
+        elif n == TWIN_MGR:
+            twin_mgr = g
     if not ent_mgr:
         return None
 
-    p_ent = m.u64(ent_mgr + OFF_PLAYER)
+    p = cam = None
+    source = None
+    if anchor_mgr:
+        p = m.f3(anchor_mgr + ANCHOR_OFF)
+        cam = m.f3(anchor_mgr + ANCHOR_CAM)
+    if is_zero(p) and twin_mgr:
+        p = m.f3(twin_mgr + TWIN_OFF)
+    if is_zero(p):
+        p = None
+
+    if p:
+        yaw = yaw_from_camera(p, cam)
+        if yaw is None:
+            yaw = yaw_from_delta(_HOLD["pos"], p)
+        _HOLD["pos"] = p
+        _HOLD["yaw"] = yaw
+        source = "anchor"
+    elif _HOLD["pos"]:
+        # мир на паузе (открыта карта/инвентарь): якорь обнулён движком.
+        # Держим последнюю живую точку, чтобы маркер не уезжал на заглушку.
+        p = _HOLD["pos"]
+        yaw = _HOLD["yaw"]
+        source = "hold"
+    elif not is_zero(cam):
+        # холодный старт при паузе: якорь ещё не заполнен, но камера живая.
+        # Она висит в 4.75 ед. позади — на карте это доли пикселя.
+        p = cam
+        yaw = None
+        source = "camera"
+    else:
+        yaw = None
+
     player = None
-    if p_ent:
-        p = m.f3(p_ent + ENT_POS)
-        q = m.f4(p_ent + ENT_ROT)
-        if p:
-            player = {
-                "wx": round(p[0], 2),
-                "wy": round(p[1], 2),
-                "wz": round(p[2], 2),
-                "yaw": round(yaw_from_quat(q), 1) if yaw_from_quat(q) is not None else None,
-            }
+    if p:
+        player = {
+            "wx": round(p[0], 2),
+            "wy": round(p[1], 2),
+            "wz": round(p[2], 2),
+            "yaw": round(yaw, 1) if yaw is not None else None,
+            "source": source,
+        }
 
     ents = m.list_of(m.u64(ent_mgr + OFF_ENTITIES))
     markers = []
     for e in ents:
-        if e == p_ent:
-            continue
-        p = m.f3(e + ENT_POS)
+        q = m.f3(e + ENT_POS)
         cid = m.u32(e + ENT_CONFIGID)
-        if not p or not cid:
+        if not q or not cid:
             continue
-        if abs(p[0]) < 0.01 and abs(p[1]) < 0.01 and abs(p[2]) < 0.01:
-            continue
-        if p[1] < -500.0:
+        if is_zero(q) or q[1] < -500.0:
             continue
         typ, color = classify(cid)
+        if (typ == "avatar" and p
+                and math.dist(q, p) > AVATAR_MAX_DIST):
+            continue
         markers.append({
-            "wx": round(p[0], 2),
-            "wy": round(p[1], 2),
-            "wz": round(p[2], 2),
+            "wx": round(q[0], 2),
+            "wy": round(q[1], 2),
+            "wz": round(q[2], 2),
             "configID": cid,
             "type": typ,
             "color": color,
@@ -221,6 +305,23 @@ def write_json(name, obj):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(obj, fh, ensure_ascii=False)
     os.replace(tmp, os.path.join(WEB, name))
+
+
+def seed_hold():
+    """Подхватить последнюю живую точку с диска: если ридер перезапустили, пока
+    мир на паузе, якорь ещё нулевой и без этого маркер пропал бы до первого шага."""
+    try:
+        with open(os.path.join(WEB, "player.json"), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if d.get("status") != "ok" or d.get("wx") is None or d.get("wz") is None:
+        return
+    if d.get("source") not in ("anchor", "hold"):
+        return
+    _HOLD["pos"] = (float(d["wx"]), float(d.get("wy") or 0.0), float(d["wz"]))
+    if isinstance(d.get("yaw"), (int, float)):
+        _HOLD["yaw"] = float(d["yaw"])
 
 
 def now_ms():
@@ -265,6 +366,7 @@ def tick(m):
         "yaw": p["yaw"] if p else None,
         "ts": ts,
         "status": "ok" if p else "no_player",
+        "source": p["source"] if p else None,
     })
     write_json("markers.json", {"ts": ts, "markers": w["markers"]})
     return True
@@ -279,6 +381,7 @@ def main():
     a = ap.parse_args()
 
     m, pid = open_game(a.pid)
+    seed_hold()
     if a.once or not a.loop:
         if not m:
             write_heartbeat("offline")
