@@ -36,7 +36,7 @@
   const AUTO_GROUPS = new Set([
     "Chests", "Puzzle Chest", "Special Items", "Local Specialties",
     "Ores", "Wood", "Animals", "Fishing", "Inventory / Materials",
-    "Experience",
+    "Experience", "Enemies",
   ]);
 
   const CFG = {
@@ -44,7 +44,8 @@
     heightR: 30.0,      // допуск по высоте, пока своя высота точки неизвестна
     learnR: 12.0,       // после первого наблюдения высота точки известна точнее
     confirmTicks: 3,    // столько тиков подряд состояние должно подтвердиться
-    autoR: 3.5,         // вплотную к точке
+    autoR: 3.5,         // ресурсы/сундуки: вплотную к точке
+    enemyAutoR: 32.0,   // враги: после боя игрок не обязан стоять точно на спавне
     autoTicks: 4,       // столько тиков «нет» подряд — и объект считается подобранным
     maxRecords: 5000,   // сколько наблюдений держим в localStorage
   };
@@ -115,11 +116,14 @@
     if (rec.s !== "gone") return false;
     if (rec.miss < C.autoTicks) return false;
     if (!isAutoGroup(group)) return false;
-    return dist <= C.autoR;
+    const radius = group === "Enemies" ? C.enemyAutoR : C.autoR;
+    return dist <= radius;
   }
 
-  function statusLabel(rec, collected) {
-    if (collected) return { key: "collected", text: "собрано" };
+  function statusLabel(rec, collected, group) {
+    if (collected) return group === "Enemies"
+      ? { key: "defeated", text: "побеждён" }
+      : { key: "collected", text: "собрано" };
     if (!rec || rec.seen !== true) return { key: "unseen", text: "не виден" };
     if (rec.s === "present") return { key: "present", text: "в мире" };
     return { key: "gone", text: "исчез" };
