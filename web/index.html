@@ -64,6 +64,14 @@
   #layerpanel .grp>b{color:var(--dim);font-weight:600;display:block;margin-bottom:3px}
   #layerpanel label{display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;color:var(--fg);font-size:11px;cursor:pointer}
   #layerpanel .cnt{color:var(--dim);font-size:10px}
+  #layerpanel .catbulk{display:flex;gap:6px;margin:4px 0}
+  #layerpanel .catbulk button{flex:1}
+  #layerpanel .grphead{display:flex;align-items:center;justify-content:space-between;
+    padding:4px 5px;margin:5px 0 2px;background:rgba(255,255,255,.045);
+    border:1px solid var(--line);border-radius:6px}
+  #layerpanel .grphead label{margin:0;font-weight:600;color:var(--fg)}
+  #layerpanel .grphead input{accent-color:var(--accent)}
+  #layerpanel .catrow{padding-left:8px}
   #layerpanel button{border:1px solid var(--line);background:#0d1013;color:var(--fg);
     border-radius:7px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer}
   #layerpanel button:hover{border-color:var(--accent);color:var(--accent)}
@@ -160,10 +168,13 @@
   <div class="grp"><b>высота (z_level)</b><div id="l-zlvl"></div></div>
   <div class="grp"><b>регион (area_id)</b><div id="l-area"></div></div>
   <div class="grp"><b>категории</b>
-    <label><input type="checkbox" id="l-allcat" checked> все</label>
+    <div class="catbulk">
+      <button type="button" id="l-allcats-on">включить все</button>
+      <button type="button" id="l-allcats-off">отключить все</button>
+    </div>
     <span class="cnt" id="l-catnote">—</span>
     <input id="l-catsearch" placeholder="поиск категории…" style="width:100%;margin:5px 0;background:#0d1013;border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:4px 6px;font:inherit;font-size:11px">
-    <div id="l-catlist" style="max-height:190px;overflow:auto"></div>
+    <div id="l-catlist" style="max-height:280px;overflow:auto"></div>
   </div>
   <div class="grp"><button id="l-clear">сбросить фильтры</button></div>
 </div>
@@ -698,34 +709,53 @@ function drawTracers(){
     const sp = off ? edgePoint(sp0.x, sp0.y, raw.x, raw.y, pad) : raw;
     const col = catColor(t.p.cat);
 
+    // Двойная линия: тёмный широкий контур отделяет трейсеры от любой
+    // подложки карты, яркая внутренняя линия сохраняет цвет категории.
     ctx.save();
-    ctx.setLineDash([6, 5]);
-    ctx.lineWidth = 1.6;
+    ctx.lineCap = "round";
+    ctx.setLineDash([11, 7]);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = "rgba(4,8,13,.92)";
+    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.moveTo(sp0.x, sp0.y); ctx.lineTo(sp.x, sp.y); ctx.stroke();
+    ctx.lineWidth = 4;
     ctx.strokeStyle = col;
-    ctx.globalAlpha = 0.75;
+    ctx.globalAlpha = 1;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 9;
     ctx.beginPath(); ctx.moveTo(sp0.x, sp0.y); ctx.lineTo(sp.x, sp.y); ctx.stroke();
     ctx.restore();
 
-    // наконечник в сторону точки
+    // Контрастная цель на конце линии и крупная стрелка направления.
     const ang = Math.atan2(sp.y - sp0.y, sp.x - sp0.x);
     ctx.save();
     ctx.translate(sp.x, sp.y);
     ctx.rotate(ang);
     ctx.beginPath();
-    ctx.moveTo(0, 0); ctx.lineTo(-9, -4.5); ctx.lineTo(-9, 4.5);
+    ctx.moveTo(2, 0); ctx.lineTo(-15, -8); ctx.lineTo(-11, 0); ctx.lineTo(-15, 8);
     ctx.closePath();
-    ctx.fillStyle = col; ctx.globalAlpha = 0.9; ctx.fill();
+    ctx.fillStyle = "rgba(4,8,13,.95)"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, 7, 0, Math.PI*2);
+    ctx.fillStyle = "rgba(4,8,13,.95)"; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, 2.5, 0, Math.PI*2);
+    ctx.fillStyle = "#fff"; ctx.fill();
     ctx.restore();
 
-    // подпись с расстоянием, сдвинутая внутрь экрана
+    // Подпись в контрастной плашке с цветной рамкой.
     const lab = `${t.d.toFixed(0)} м`;
-    ctx.font = "11px ui-monospace,monospace";
+    ctx.font = "bold 13px ui-monospace,monospace";
     const tw = ctx.measureText(lab).width;
-    const lx = Math.min(Math.max(sp.x + (sp0.x > sp.x ? 10 : -10 - tw), 4), innerWidth - tw - 4);
-    const ly = Math.min(Math.max(sp.y + (sp0.y > sp.y ? 14 : -8), 12), innerHeight - 6);
-    ctx.fillStyle = "rgba(8,11,14,.7)";
-    ctx.fillRect(lx - 3, ly - 9, tw + 6, 13);
-    ctx.fillStyle = col;
+    const lx = Math.min(Math.max(sp.x + (sp0.x > sp.x ? 14 : -14 - tw), 8), innerWidth - tw - 16);
+    const ly = Math.min(Math.max(sp.y + (sp0.y > sp.y ? 24 : -13), 18), innerHeight - 10);
+    ctx.fillStyle = "rgba(4,8,13,.96)";
+    ctx.fillRect(lx - 6, ly - 14, tw + 12, 20);
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+    ctx.strokeRect(lx - 6, ly - 14, tw + 12, 20);
+    ctx.fillStyle = "#fff";
     ctx.fillText(lab, lx, ly);
   }
 }
@@ -1326,12 +1356,17 @@ function populateFilters(){
 function buildCatList(search){
   const counts = new Map();
   for(const p of points) counts.set(p.cat, (counts.get(p.cat)||0)+1);
+  const allByGroup = new Map();
+  for(const [id,c] of counts){
+    const g = (labelInfo[id] && labelInfo[id].g) || 0;
+    if(!allByGroup.has(g)) allByGroup.set(g, []);
+    allByGroup.get(g).push(id);
+  }
   let cats = [...counts.entries()].sort((a,b)=>b[1]-a[1]);
   if(search){
     const q = search.toLowerCase();
     cats = cats.filter(([id])=> (labelNames[id]||("#"+id)).toLowerCase().includes(q));
   }
-  // группируем по корневой категории (Waypoints / Chests / Ores …)
   const byGroup = new Map();
   for(const [id,c] of cats){
     const g = (labelInfo[id] && labelInfo[id].g) || 0;
@@ -1343,7 +1378,11 @@ function buildCatList(search){
   const html = [];
   for(const [g, list] of groups){
     const total = list.reduce((s,x)=>s+x[1],0);
-    html.push(`<div class="grp"><b class="gh">${gname(g)} <span class="cnt">${total}</span></b>`);
+    const ids = allByGroup.get(g) || [];
+    const selected = ids.filter(id=>!filtCats || filtCats.has(id)).length;
+    const groupOn = selected === ids.length;
+    const groupMixed = selected > 0 && !groupOn;
+    html.push(`<div class="grp"><div class="grphead"><label><input type="checkbox" data-group="${g}" data-group-cats="${ids.join(",")}" ${groupOn?"checked":""}> ${gname(g)}</label><span class="cnt">${selected}/${ids.length} · ${total} точек</span></div>`);
     for(const [id,c] of list.slice(0, 200)){
       const on = filtCats ? filtCats.has(id) : true;
       const pin = pinnedCats.has(id);
@@ -1356,19 +1395,55 @@ function buildCatList(search){
   }
   $("l-catlist").innerHTML = html.join("") ||
     '<p style="margin:0;color:var(--dim);font-size:11px">ничего не найдено</p>';
-  $("l-catlist").querySelectorAll("input").forEach(el=>el.onchange=readCats);
+  $("l-catlist").querySelectorAll('input[data-group]').forEach(el=>{
+    const ids = el.dataset.groupCats.split(",").filter(Boolean).map(Number);
+    const selected = ids.filter(id=>!filtCats || filtCats.has(id)).length;
+    el.indeterminate = selected > 0 && selected < ids.length;
+    el.onchange = ()=>{
+      if(!filtCats) filtCats = new Set(counts.keys());
+      for(const id of ids){ if(el.checked) filtCats.add(id); else filtCats.delete(id); }
+      if(filtCats.size === counts.size) filtCats = null;
+      buildCatList($("l-catsearch").value||"");
+      draw();
+    };
+  });
+  $("l-catlist").querySelectorAll('input[data-cat]').forEach(el=>el.onchange=readCats);
+}
+
+function syncCategoryControls(){
+  const total = points.reduce((n,p)=>n+1,0);
+  const selected = filtCats ? filtCats.size : new Set(points.map(p=>p.cat)).size;
+  const all = !filtCats;
+  $("l-allcats-on").disabled = all;
+  $("l-allcats-off").disabled = selected === 0;
 }
 
 function readCats(){
-  $("l-allcat").checked = false;
-  const sel = [...$("l-catlist").querySelectorAll("input")].filter(e=>e.checked).map(e=>+e.dataset.cat);
-  filtCats = new Set(sel);
+  const sel = [...$("l-catlist").querySelectorAll('input[data-cat]')]
+    .filter(e=>e.checked).map(e=>+e.dataset.cat);
+  // Сохраняем выбор всех категорий, а не только результатов текущего поиска.
+  const allIds = new Set(points.map(p=>p.cat));
+  if(sel.length === allIds.size && [...allIds].every(id=>sel.includes(id))) filtCats = null;
+  else {
+    if(!filtCats) filtCats = new Set(allIds);
+    const visible = new Set([...$("l-catlist").querySelectorAll('input[data-cat]')].map(e=>+e.dataset.cat));
+    for(const id of visible){ if(sel.includes(id)) filtCats.add(id); else filtCats.delete(id); }
+    if(filtCats.size === allIds.size) filtCats = null;
+  }
+  buildCatList($("l-catsearch").value||"");
+  syncCategoryControls();
   draw();
 }
 
-$("l-allcat").onchange = ()=>{
-  if($("l-allcat").checked){ filtCats = null; buildCatList($("l-catsearch").value||""); }
-  draw();
+$("l-allcats-on").onclick = ()=>{
+  filtCats = null;
+  buildCatList($("l-catsearch").value||"");
+  syncCategoryControls(); draw();
+};
+$("l-allcats-off").onclick = ()=>{
+  filtCats = new Set();
+  buildCatList($("l-catsearch").value||"");
+  syncCategoryControls(); draw();
 };
 $("l-catsearch").oninput = ()=> buildCatList($("l-catsearch").value||"");
 
