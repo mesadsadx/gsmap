@@ -34,7 +34,8 @@ Supported automatic actions: `git_status`, `git_diff_stat`, `git_log`,
 `read_file` (with `path` relative to the project, max 60 KB). Read requests
 cannot escape the checkout or read obvious credentials/dotfiles.
 
-`run_tests`, `run_diagnostic` (a fixed 12-second `probe_vectors.py` sample),
+`run_tests`, `run_diagnostic` (a fixed 12-second sample of existing
+`web/player.json` and `web/markers.json`; it does not read game memory),
 and `apply_patch` require typing `YES` locally. The patch action accepts an
 ordinary unified Git diff modifying existing project files only; it verifies
 the patch with `git apply --check` before asking for approval. It does not

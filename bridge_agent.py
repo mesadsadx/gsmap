@@ -79,6 +79,23 @@ def patch_paths(root, patch_text):
     return paths
 
 
+def sample_live_json(root):
+    """Observe existing reader output for 12 s; do not access game memory."""
+    lines = []
+    for i in range(12):
+        try:
+            p = json.loads((root / "web" / "player.json").read_text(encoding="utf-8"))
+            m = json.loads((root / "web" / "markers.json").read_text(encoding="utf-8"))
+            lines.append(f"#{i+1} status={p.get('status')} ts={p.get('ts')} "
+                         f"xyz=({p.get('wx')},{p.get('wy')},{p.get('wz')}) "
+                         f"markers={len(m.get('markers', []))} markers_ts={m.get('ts')}")
+        except (OSError, ValueError, TypeError) as exc:
+            lines.append(f"#{i+1} cannot read live JSON: {type(exc).__name__}")
+        if i < 11:
+            time.sleep(1)
+    return "\n".join(lines)
+
+
 def perform(task, root, approve):
     action = task.get("action")
     if action not in READ_ACTIONS | APPROVAL_ACTIONS:
@@ -105,9 +122,7 @@ def perform(task, root, approve):
         rc, output = command(["git", "apply", "-"], cwd=root, stdin=task["patch"])
         return f"exit={rc} changed={task['changed_paths']}\n{output}"
     elif action == "run_diagnostic":
-        script = safe_file(root, "probe_vectors.py")
-        rc, output = command([sys.executable, str(script), "--samples", "12",
-                              "--interval", "1"], cwd=root, timeout=60)
+        return sample_live_json(root)
     else:
         # Running project tests executes local code and is never automatic.
         rc, output = command([sys.executable, "-m", "unittest", "discover", "-s",
@@ -119,6 +134,8 @@ def terminal_approval(task):
     print(f"\nAPPROVAL REQUIRED: {task.get('action')} (GitHub issue task)")
     if task["action"] == "apply_patch":
         print("Files to modify:", ", ".join(task["changed_paths"]))
+    elif task["action"] == "run_diagnostic":
+        print("Read web/player.json and web/markers.json 12 times; no game memory access.")
     else:
         print("Running project Python code may execute other code from your checkout.")
     return input("Allow once? Type YES: ").strip() == "YES"
