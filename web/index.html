@@ -1027,7 +1027,7 @@ function buildNearRow(p){
   const ds = document.createElement("span"); ds.className = "ds";
   const st = document.createElement("span"); st.className = "st";
   const mk = document.createElement("button"); mk.className = "mk";
-  mk.title = "переключить «собрано»";
+  mk.title = "переключить отметку выполнения";
   mk.onclick = ev=>{
     ev.stopPropagation();
     if(p.id == null) return;
@@ -1058,7 +1058,7 @@ function renderNear(){
     seen.add(key);
 
     const done = c.p.id != null && collected.has(c.p.id);
-    const lab = GSLogic.statusLabel(c.rec, done);
+    const lab = GSLogic.statusLabel(c.rec, done, groupOf(c.p.cat));
     row.ds.textContent = c.d.toFixed(0) + " м";
     row.st.textContent = lab.text;
     row.st.className = "st " + (done ? "done" : lab.key === "present" ? "yes"
