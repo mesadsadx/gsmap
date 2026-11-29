@@ -66,6 +66,38 @@
   #layerpanel button{border:1px solid var(--line);background:#0d1013;color:var(--fg);
     border-radius:7px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer}
   #layerpanel button:hover{border-color:var(--accent);color:var(--accent)}
+  #nearpanel{top:12px;left:64px;width:380px;background:var(--panel);border:1px solid var(--line);
+    border-radius:9px;padding:10px 12px;backdrop-filter:blur(6px);display:none;
+    max-height:calc(100vh - 24px);overflow:auto}
+  #nearpanel.on{display:block}
+  #nearpanel h3{margin:0 0 6px;font-size:12px;color:var(--accent);font-weight:600}
+  #nearpanel p{margin:0 0 8px;color:var(--dim);font-size:11px;line-height:1.45}
+  #nearpanel .row2{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+  #nearpanel button{border:1px solid var(--line);background:#0d1013;color:var(--fg);
+    border-radius:7px;padding:5px 9px;font:inherit;font-size:11px;cursor:pointer}
+  #nearpanel button:hover{border-color:var(--accent);color:var(--accent)}
+  .np{display:flex;align-items:center;gap:7px;padding:3px 0;border-bottom:1px solid #222a33;font-size:11px}
+  .np img{width:18px;height:18px;flex:0 0 18px;object-fit:contain}
+  .np .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .np .ds{color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .np .st{white-space:nowrap;font-size:10px;min-width:52px;text-align:right}
+  .np .st.yes{color:#6ee787}
+  .np .st.no{color:#ffb020}
+  .np .st.done{color:#7f8b99;text-decoration:line-through}
+  .np .mk{background:none;border:1px solid var(--line);border-radius:5px;padding:0 5px;
+    color:var(--dim);font-size:10px;cursor:pointer;line-height:16px}
+  .np .mk:hover{color:var(--accent);border-color:var(--accent)}
+  #layerpanel .ico{width:15px;height:15px;vertical-align:-3px;margin-right:3px;object-fit:contain}
+  #layerpanel .grp b.gh{display:flex;align-items:center;gap:5px}
+  #layerpanel .presets{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+  #layerpanel .presets button{padding:3px 7px;font-size:10px}
+  #layerpanel .presets button.on{border-color:var(--accent);color:var(--accent)}
+  #layerpanel .catrow{display:flex;align-items:center;gap:2px}
+  #layerpanel .catrow label{flex:1;min-width:0;overflow:hidden}
+  #layerpanel .catrow .pinbtn{flex:0 0 auto;padding:0 3px;font-size:10px;line-height:15px;
+    border:1px solid transparent;background:none;color:#55606c;border-radius:4px}
+  #layerpanel .catrow .pinbtn:hover{color:var(--accent);border-color:var(--line)}
+  #layerpanel .catrow .pinbtn.on{color:var(--accent);border-color:var(--line)}
 </style>
 </head>
 <body>
@@ -78,6 +110,7 @@
   <button class="btn wide" id="calibbtn" title="Калибровка мира→карта">калибр</button>
   <button class="btn wide" id="diagbtn" title="Диагностика координат">диаг</button>
   <button class="btn wide" id="layerbtn" title="Слои и фильтры">слои</button>
+  <button class="btn wide" id="nearbtn" title="Что рядом с игроком">рядом</button>
 </div>
 
 <div id="calibpanel" class="ui">
@@ -104,6 +137,22 @@
     <label><input type="checkbox" id="l-showstatic" checked> статические точки <span class="cnt" id="l-ptscount">0</span></label>
     <label><input type="checkbox" id="l-showlive" checked> живые сущности</label>
     <label><input type="checkbox" id="l-showplayer" checked> игрок</label>
+    <label><input type="checkbox" id="l-showcollected" checked> собранные</label>
+  </div>
+  <div class="grp"><b>радиус «рядом», м</b>
+    <input id="l-radius" type="number" min="20" max="400" step="10" value="80"
+      style="width:90px;background:#0d1013;border:1px solid var(--line);color:var(--fg);
+      border-radius:6px;padding:4px 6px;font:inherit;font-size:11px;margin-top:4px">
+  </div>
+  <div class="grp"><b>пины — видны на любом зуме</b>
+    <label><input type="checkbox" id="l-showpins" checked> слой пинов <span class="cnt" id="l-pinscount">0</span></label>
+    <label><input type="checkbox" id="l-showtracers" checked> трейсеры к ближайшим</label>
+    <label>сколько
+      <input id="l-tracern" type="number" min="0" max="10" step="1" value="3"
+        style="width:48px;background:#0d1013;border:1px solid var(--line);color:var(--fg);
+        border-radius:6px;padding:2px 5px;font:inherit;font-size:11px">
+    </label>
+    <div class="presets" id="l-presets"></div>
   </div>
   <div class="grp"><b>высота (z_level)</b><div id="l-zlvl"></div></div>
   <div class="grp"><b>регион (area_id)</b><div id="l-area"></div></div>
@@ -116,10 +165,22 @@
   <div class="grp"><button id="l-clear">сбросить фильтры</button></div>
 </div>
 
+<div id="nearpanel" class="ui">
+  <h3>Рядом с игроком</h3>
+  <p id="nearnote">—</p>
+  <div id="nearlist"></div>
+  <div class="row2">
+    <button id="nearmark">отметить всё рядом</button>
+    <button id="nearclear">сбросить «собрано»</button>
+  </div>
+</div>
+
 <div id="hud" class="ui">
   <div class="row"><span>zoom</span><span id="hzoom">—</span></div>
   <div class="row"><span>курсор</span><span id="hcur">—</span></div>
   <div class="row"><span>метки</span><span id="hmark">0</span></div>
+  <div class="row"><span>пины</span><span id="hpins">—</span></div>
+  <div class="row"><span>рядом</span><span id="hnear">—</span></div>
   <div class="row"><span>игрок</span><span id="hplay">нет</span></div>
   <div class="row"><span>данные</span><span id="hstat">—</span></div>
 </div>
@@ -142,7 +203,7 @@ const $ = id => document.getElementById(id);
 
 let img = null, IW = 0, IH = 0;
 let view = { s: 0.1, ox: 0, oy: 0 };
-let dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+let dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
 let markers = [];
 let player = null;
 let transform = null;               // {a,b,c,d,e,f}: px=a*wx+b*wz+c ; py=d*wx+e*wz+f
@@ -150,8 +211,25 @@ let baseTransform = null;           // transform.json как есть = "до к
 let points = [];                    // статические точки: {wx,wz,cat,area,zlvl,px,py}
 let showStatic = true, showLive = true, showPlayer = true;
 let filtAreas = null, filtZlvl = null;   // null = все
-let filtCats = null, labelNames = {};    // null = все категории
+let filtCats = null;                     // null = все категории
+let labelNames = {};                     // id -> имя (для фильтров и подсказок)
+let labelInfo = {};                      // id -> {n, g}
+let groupNames = {};                     // id -> имя группы
+let iconCache = new Map();               // id -> HTMLImageElement
+let iconsLoaded = 0;
+let collected = new Set();               // id точек, отмеченных как собранные
+let pinnedCats = new Set();              // категории-пины: видны на любом зуме
+let pinnedPts = [];                      // кеш точек, чья категория закреплена
+let showPins = true, showTracers = true; // слои пинов и трейсеров
+let tracerMax = 3;                       // сколько ближайших пинов тянуть
+let tracers = [];                        // [{p, d}] — ближайшие пины к игроку
+let pinsVer = 0;                         // счётчик изменений набора пинов
+let pinsFirstRun = false;                // в хранилище ещё нет набора пинов
+let nearList = [];                       // [{p, d, present}] рядом с игроком
+let nearRadius = 80;                     // радиус панели «рядом», ед. мира
+let showCollected = true;                // рисовать уже собранные (приглушённо)
 let ptsShown = 0;
+let pinsShown = 0;
 let playerWorld = null;             // {wx,wz,yaw} как читает бэкенд
 let playerStatus = "init";          // ok | no_world | no_player | offline
 let playerTs = 0;                   // ts последнего player.json (epoch ms)
@@ -161,9 +239,13 @@ let calib = { active:false, pts:[] }; // {wx,wz,px,py}
 let pointer = null;                 // screen coords
 
 function resize(){
-  dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
   cv.width  = Math.floor(innerWidth  * dpr);
   cv.height = Math.floor(innerHeight * dpr);
+  spriteCache.clear();            // спрайты нарисованы под старый dpr
+  invalidateStatic();
+  overviewKeyV = "";
+  pinsKey = "";
   draw();
 }
 window.addEventListener("resize", resize);
@@ -195,6 +277,112 @@ function worldToPixel(wx, wz){
   return { x: a*wx + b*wz + c, y: d*wx + e*wz + f };
 }
 
+// ---- пространственный индекс: 90k точек не перебираем каждый кадр ----
+// Ячейка 128 ед. мира. На кадре обходим только те, что попали в экран.
+const GRID_CELL = 128;
+let grid = new Map();
+let staticCv = null, staticKey = "";
+let pinsCv = null, pinsKey = "";
+let pinsView = { s: 0, ox: 0, oy: 0 };
+let staticView = { s: 0, ox: 0, oy: 0 };
+let interactingUntil = 0, interactTimer = 0;
+let collectVer = 0;
+
+// Пока идёт панорама/зум, статический слой не перерисовываем — тянем старый
+// битмап с поправкой на сдвиг и масштаб. Точная математика для чистого сдвига,
+// для зума — с ресемплингом. Через 160 мс после последнего движения кадр
+// собирается заново, уже резкий.
+function touchInteraction(){
+  interactingUntil = performance.now() + 140;
+  if(!interactTimer) scheduleIdleFrame();
+}
+
+function scheduleIdleFrame(){
+  interactTimer = setTimeout(()=>{
+    if(performance.now() < interactingUntil){ scheduleIdleFrame(); return; }
+    interactTimer = 0;
+    draw();                       // резкий кадр после остановки
+  }, 170);
+}
+
+function gkey(cx, cz){ return cx + "," + cz; }
+
+function buildGrid(){
+  grid = new Map();
+  if(!points.length) return;
+  for(let n = 0; n < points.length; n++){
+    const p = points[n];
+    p.n = n;
+    const k = gkey(Math.floor(p.wx / GRID_CELL), Math.floor(p.wz / GRID_CELL));
+    const cell = grid.get(k);
+    if(cell) cell.push(p); else grid.set(k, [p]);
+  }
+  invalidateStatic();
+}
+
+function invalidateStatic(){ staticKey = ""; }
+
+function pixelToWorld(px, py){
+  if(!transform) return null;
+  const {a,b,c,d,e,f} = transform;
+  const det = a*e - b*d;
+  if(Math.abs(det) < 1e-12) return null;
+  const X = px - c, Y = py - f;
+  return { wx: (e*X - b*Y)/det, wz: (-d*X + a*Y)/det };
+}
+
+function viewWorldBounds(pad){
+  pad = pad || 0;
+  const pts = [[-pad,-pad],[innerWidth+pad,-pad],[-pad,innerHeight+pad],[innerWidth+pad,innerHeight+pad]];
+  let minx = 1e18, maxx = -1e18, minz = 1e18, maxz = -1e18;
+  for(const [sx,sy] of pts){
+    const q = screenToImg(sx, sy);
+    const w = pixelToWorld(q.x, q.y);
+    if(!w) return null;
+    if(w.wx < minx) minx = w.wx; if(w.wx > maxx) maxx = w.wx;
+    if(w.wz < minz) minz = w.wz; if(w.wz > maxz) maxz = w.wz;
+  }
+  return { minx, maxx, minz, maxz };
+}
+
+function forEachVisiblePoint(bounds, cb){
+  if(!bounds) return;
+  const x0 = Math.floor(bounds.minx / GRID_CELL), x1 = Math.floor(bounds.maxx / GRID_CELL);
+  const z0 = Math.floor(bounds.minz / GRID_CELL), z1 = Math.floor(bounds.maxz / GRID_CELL);
+  const cells = (x1 - x0 + 1) * (z1 - z0 + 1);
+  if(cells > grid.size * 1.5){            // весь мир в кадре — дешевле обойти всё
+    for(const cell of grid.values()) for(const p of cell) cb(p);
+    return;
+  }
+  for(let cx = x0; cx <= x1; cx++){
+    for(let cz = z0; cz <= z1; cz++){
+      const cell = grid.get(gkey(cx, cz));
+      if(cell) for(const p of cell) cb(p);
+    }
+  }
+}
+
+// Готовые спрайты иконок: масштабирование PNG в drawImage каждый кадр дорого,
+// поэтому метка рисуется один раз в свой canvas и дальше копируется как есть.
+const spriteCache = new Map();
+
+function spriteFor(lid, size){
+  const key = lid + "@" + size;
+  let c = spriteCache.get(key);
+  if(c) return c;
+  const im = iconCache.get(lid);
+  if(!im || !im.complete || !im.naturalWidth) return null;
+  const px = Math.max(8, Math.round(size * dpr));
+  c = document.createElement("canvas");
+  c.width = px; c.height = px;
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(im, 0, 0, px, px);
+  spriteCache.set(key, c);
+  return c;
+}
+
 // ---- input ----
 let dragging=false, lx=0, ly=0, moved=false;
 cv.addEventListener("pointerdown", e=>{
@@ -207,6 +395,7 @@ cv.addEventListener("pointermove", e=>{
     const dx=e.clientX-lx, dy=e.clientY-ly;
     if(Math.abs(dx)+Math.abs(dy) > 2) moved=true;
     view.ox += dx; view.oy += dy; lx=e.clientX; ly=e.clientY;
+    touchInteraction();
     draw();
   }
   updateHud();
@@ -219,6 +408,7 @@ cv.addEventListener("pointercancel", ()=>{ dragging=false; cv.classList.remove("
 cv.addEventListener("wheel", e=>{
   e.preventDefault();
   const f = Math.pow(1.0015, -e.deltaY);
+  touchInteraction();
   zoomAt(e.clientX, e.clientY, f);
 }, {passive:false});
 
@@ -234,6 +424,285 @@ window.addEventListener("keydown", e=>{
 });
 
 // ---- render ----
+// Направление взгляда. yaw — угол в мире (atan2(dx, dz)). Переводим вектор
+// в пиксельное пространство через линейную часть аффина и нормируем: так стрелка
+// верна при любом повороте/масштабе карты, включая калиброванный вручную.
+function headingScreen(sp){
+  if(!playerWorld || typeof playerWorld.yaw !== "number" || !transform) return null;
+  const a = playerWorld.yaw * Math.PI / 180;
+  const dx = Math.sin(a), dz = Math.cos(a);
+  const dirx = transform.a*dx + transform.b*dz;
+  const diry = transform.d*dx + transform.e*dz;
+  const len = Math.hypot(dirx, diry);
+  if(!(len > 1e-12)) return null;
+  const ux = dirx/len, uy = diry/len;
+  const R = 28, SPREAD = 0.42;                 // половина угла конуса, рад
+  const rot = (vx, vy, t) => ({ x: vx*Math.cos(t) - vy*Math.sin(t),
+                                y: vx*Math.sin(t) + vy*Math.cos(t) });
+  const c1 = rot(ux, uy, -SPREAD), c2 = rot(ux, uy, SPREAD);
+  return {
+    tip:   { x: sp.x + ux*R,  y: sp.y + uy*R },
+    cone1: { x: sp.x + c1.x*R*1.15, y: sp.y + c1.y*R*1.15 },
+    cone2: { x: sp.x + c2.x*R*1.15, y: sp.y + c2.y*R*1.15 },
+  };
+}
+
+function staticKeyNow(){
+  const t = transform || {};
+  return [
+    view.s.toFixed(4), view.ox.toFixed(1), view.oy.toFixed(1),
+    innerWidth, innerHeight, dpr,
+    showCollected ? 1 : 0, collectVer, iconsLoaded,
+    t.a, t.b, t.c, t.d, t.e, t.f,
+    filtAreas ? [...filtAreas].join(",") : "*",
+    filtZlvl  ? [...filtZlvl].join(",")  : "*",
+    filtCats  ? [...filtCats].join(",")  : "*",
+  ].join("|");
+}
+
+function renderStatic(){
+  const w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
+  if(!staticCv) staticCv = document.createElement("canvas");
+  if(staticCv.width !== w || staticCv.height !== h){ staticCv.width = w; staticCv.height = h; }
+  const g = staticCv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, innerWidth, innerHeight);
+
+  const bounds = viewWorldBounds(32);
+  if(!bounds){ ptsShown = 0; return; }
+  const dec = view.s < 0.35 ? 4 : view.s < 0.5 ? 2 : 1;
+  const useIcons = view.s >= ICON_MIN_S;
+  const isz = view.s >= 1.2 ? 26 : view.s >= 0.9 ? 22 : 18;
+  let n = 0;
+
+  forEachVisiblePoint(bounds, p => {
+    if(dec > 1 && (p.n % dec)) return;
+    if(pinnedCats.size && pinnedCats.has(p.cat)) return;   // пины рисует свой слой
+    if(filtAreas && !filtAreas.has(p.area)) return;
+    if(filtZlvl && !filtZlvl.has(p.zlvl)) return;
+    if(filtCats && !filtCats.has(p.cat)) return;
+    const done = p.id != null && collected.has(p.id);
+    if(done && !showCollected) return;
+    const q = worldToPixel(p.wx, p.wz);
+    if(!q) return;
+    const sp = imgToScreen(q.x, q.y);
+    if(sp.x < -16 || sp.y < -16 || sp.x > innerWidth + 16 || sp.y > innerHeight + 16) return;
+    const spr = (useIcons && !done) ? spriteFor(p.cat, isz) : null;
+    if(spr){
+      g.globalAlpha = 0.95;
+      g.drawImage(spr, sp.x - isz/2, sp.y - isz/2, isz, isz);
+      g.globalAlpha = 1;
+    } else {
+      g.beginPath();
+      g.arc(sp.x, sp.y, done ? 1.6 : (view.s > 0.4 ? 2.4 : 1.6), 0, Math.PI*2);
+      g.fillStyle = done ? "#5c6672" : (p.color || catColor(p.cat));
+      g.globalAlpha = done ? 0.45 : 0.7;
+      g.fill(); g.globalAlpha = 1;
+      if(done){
+        g.strokeStyle = "rgba(92,102,114,.8)"; g.lineWidth = 1;
+        g.beginPath(); g.moveTo(sp.x-3, sp.y); g.lineTo(sp.x-0.5, sp.y+2.5);
+        g.lineTo(sp.x+3.5, sp.y-2.5); g.stroke();
+      }
+    }
+    n++;
+  });
+  ptsShown = n;
+  staticView = { s: view.s, ox: view.ox, oy: view.oy };
+}
+
+function overviewKeyNow(){
+  const t = transform || {};
+  return [
+    t.a, t.b, t.c, t.d, t.e, t.f,
+    showCollected ? 1 : 0, collectVer, pinsVer,
+    filtAreas ? [...filtAreas].join(",") : "*",
+    filtZlvl  ? [...filtZlvl].join(",")  : "*",
+    filtCats  ? [...filtCats].join(",")  : "*",
+  ].join("|");
+}
+
+// Обзорный битмап всего Тейвата в 1/10 масштаба. Считается один раз на смену
+// фильтров, а не на каждый кадр панорамы: на отдалении 90k точек рисовать
+// каждый кадр бессмысленно — они всё равно сливаются в пятна.
+function renderOverview(){
+  const w = Math.max(1, Math.round(IW * OSCALE));
+  const h = Math.max(1, Math.round(IH * OSCALE));
+  if(!overviewCv) overviewCv = document.createElement("canvas");
+  if(overviewCv.width !== w || overviewCv.height !== h){
+    overviewCv.width = w; overviewCv.height = h;
+  }
+  const g = overviewCv.getContext("2d");
+  g.clearRect(0, 0, w, h);
+  for(const p of points){
+    if(p.n % 16) continue;
+    if(pinnedCats.size && pinnedCats.has(p.cat)) continue;   // их рисует слой пинов
+    if(filtAreas && !filtAreas.has(p.area)) continue;
+    if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+    if(filtCats && !filtCats.has(p.cat)) continue;
+    const done = p.id != null && collected.has(p.id);
+    if(done && !showCollected) continue;
+    const q = worldToPixel(p.wx, p.wz);
+    if(!q) continue;
+    g.beginPath();
+    g.arc(q.x * OSCALE, q.y * OSCALE, 0.9, 0, Math.PI * 2);
+    g.fillStyle = done ? "#5c6672" : catColor(p.cat);
+    g.fill();
+  }
+}
+
+// ---- пины: категории, которые видны на любом зуме ----
+// Отдельный кешированный слой поверх статики. Децимации по индексу нет:
+// вместо неё дедуп по экранным ячейкам — на отдалении сотни сундуков
+// схлопываются в один значок, а не рисуются все поверх друг друга.
+const PIN_CELL = 13;                 // размер экранной ячейки дедупа, px
+
+function pinsKeyNow(){
+  const t = transform || {};
+  return [
+    view.s.toFixed(4), view.ox.toFixed(1), view.oy.toFixed(1),
+    innerWidth, innerHeight, dpr,
+    showCollected ? 1 : 0, collectVer, iconsLoaded, pinsVer,
+    t.a, t.b, t.c, t.d, t.e, t.f,
+    filtAreas ? [...filtAreas].join(",") : "*",
+    filtZlvl  ? [...filtZlvl].join(",")  : "*",
+  ].join("|");
+}
+
+function pinIconSize(){
+  return view.s >= 1.6 ? 30 : view.s >= 1.1 ? 26 : view.s >= 0.7 ? 22 : view.s >= 0.35 ? 20 : 18;
+}
+
+function renderPins(){
+  const w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
+  if(!pinsCv) pinsCv = document.createElement("canvas");
+  if(pinsCv.width !== w || pinsCv.height !== h){ pinsCv.width = w; pinsCv.height = h; }
+  const g = pinsCv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, innerWidth, innerHeight);
+
+  const isz = pinIconSize();
+  const half = isz / 2;
+  const cells = new Set();
+  let n = 0;
+
+  for(const p of pinnedPts){
+    if(filtAreas && !filtAreas.has(p.area)) continue;
+    if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+    const done = p.id != null && collected.has(p.id);
+    if(done && !showCollected) continue;
+    const q = worldToPixel(p.wx, p.wz);
+    if(!q) continue;
+    const sp = imgToScreen(q.x, q.y);
+    if(sp.x < -half || sp.y < -half || sp.x > innerWidth + half || sp.y > innerHeight + half) continue;
+    const ck = ((sp.x / PIN_CELL) | 0) * 4096 + ((sp.y / PIN_CELL) | 0);
+    if(cells.has(ck)) continue;       // в этой экранной ячейке уже есть пин
+    cells.add(ck);
+
+    if(done){
+      g.globalAlpha = 0.35;
+      g.beginPath(); g.arc(sp.x, sp.y, 2.2, 0, Math.PI * 2);
+      g.fillStyle = "#7f8b99"; g.fill();
+      g.globalAlpha = 1;
+      continue;
+    }
+    const im = iconFor(p.cat);
+    if(im){
+      // тёмная подложка — иконки светлые и теряются на песке/снегу
+      g.beginPath(); g.arc(sp.x, sp.y, half * 0.95, 0, Math.PI * 2);
+      g.fillStyle = "rgba(8,11,14,.55)"; g.fill();
+      g.drawImage(im, sp.x - half, sp.y - half, isz, isz);
+    } else {
+      g.beginPath(); g.arc(sp.x, sp.y, 3, 0, Math.PI * 2);
+      g.fillStyle = catColor(p.cat); g.fill();
+    }
+    n++;
+  }
+  pinsShown = n;
+  pinsView = { s: view.s, ox: view.ox, oy: view.oy };
+}
+
+// ---- трейсеры к ближайшим пинам ----
+// Считаются при обновлении игрока, а не на кадре: рисование — просто линии.
+function computeTracers(){
+  tracers = [];
+  if(!showTracers || tracerMax <= 0 || !playerWorld || !pinnedPts.length) return;
+  const best = [];
+  for(const p of pinnedPts){
+    if(p.id != null && collected.has(p.id)) continue;
+    if(filtAreas && !filtAreas.has(p.area)) continue;
+    if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+    const dx = p.wx - playerWorld.wx, dz = p.wz - playerWorld.wz;
+    const d2 = dx * dx + dz * dz;
+    if(best.length < tracerMax){
+      best.push({ p, d2 });
+      best.sort((a, b) => a.d2 - b.d2);
+    } else if(d2 < best[best.length - 1].d2){
+      best[best.length - 1] = { p, d2 };
+      best.sort((a, b) => a.d2 - b.d2);
+    }
+  }
+  tracers = best.map(o => ({ p: o.p, d: Math.sqrt(o.d2) }));
+}
+
+// Пересечение луча (x0,y0)→(x1,y1) с прямоугольником экрана, отступ pad.
+function edgePoint(x0, y0, x1, y1, pad){
+  const dx = x1 - x0, dy = y1 - y0;
+  if(!dx && !dy) return { x: x0, y: y0 };
+  let t = 1;
+  if(dx > 0) t = Math.min(t, (innerWidth  - pad - x0) / dx);
+  if(dx < 0) t = Math.min(t, (pad - x0) / dx);
+  if(dy > 0) t = Math.min(t, (innerHeight - pad - y0) / dy);
+  if(dy < 0) t = Math.min(t, (pad - y0) / dy);
+  t = Math.max(0, t);
+  return { x: x0 + dx * t, y: y0 + dy * t };
+}
+
+function drawTracers(){
+  if(!showTracers || !tracers.length || !player) return;
+  if(!(isFresh(playerTs) && playerStatus === "ok")) return;
+  const sp0 = imgToScreen(player.px, player.py);
+  const pad = 30;
+
+  for(const t of tracers){
+    const q = worldToPixel(t.p.wx, t.p.wz);
+    if(!q) continue;
+    const raw = imgToScreen(q.x, q.y);
+    const off = raw.x < pad || raw.y < pad || raw.x > innerWidth - pad || raw.y > innerHeight - pad;
+    const sp = off ? edgePoint(sp0.x, sp0.y, raw.x, raw.y, pad) : raw;
+    const col = catColor(t.p.cat);
+
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath(); ctx.moveTo(sp0.x, sp0.y); ctx.lineTo(sp.x, sp.y); ctx.stroke();
+    ctx.restore();
+
+    // наконечник в сторону точки
+    const ang = Math.atan2(sp.y - sp0.y, sp.x - sp0.x);
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(-9, -4.5); ctx.lineTo(-9, 4.5);
+    ctx.closePath();
+    ctx.fillStyle = col; ctx.globalAlpha = 0.9; ctx.fill();
+    ctx.restore();
+
+    // подпись с расстоянием, сдвинутая внутрь экрана
+    const lab = `${t.d.toFixed(0)} м`;
+    ctx.font = "11px ui-monospace,monospace";
+    const tw = ctx.measureText(lab).width;
+    const lx = Math.min(Math.max(sp.x + (sp0.x > sp.x ? 10 : -10 - tw), 4), innerWidth - tw - 4);
+    const ly = Math.min(Math.max(sp.y + (sp0.y > sp.y ? 14 : -8), 12), innerHeight - 6);
+    ctx.fillStyle = "rgba(8,11,14,.7)";
+    ctx.fillRect(lx - 3, ly - 9, tw + 6, 13);
+    ctx.fillStyle = col;
+    ctx.fillText(lab, lx, ly);
+  }
+}
+
 function draw(){
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,innerWidth,innerHeight);
@@ -242,25 +711,42 @@ function draw(){
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
   }
-  // static points (separate layer, under live markers)
+  // статика: при сильном отдалении — один блит обзорного битмапа,
+  // иначе — кешированный слой экрана, перерисовывается только при смене вида
   if(showStatic && transform && points.length){
-    const dec = view.s < 0.08 ? 16 : view.s < 0.15 ? 8 : view.s < 0.3 ? 4 : view.s < 0.6 ? 2 : 1;
-    let i = 0, n = 0;
-    for(const p of points){
-      i++;
-      if(dec > 1 && (i % dec)) continue;
-      if(filtAreas && !filtAreas.has(p.area)) continue;
-      if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
-      if(filtCats && !filtCats.has(p.cat)) continue;
-      const sp = imgToScreen(p.px, p.py);
-      if(sp.x < -8 || sp.y < -8 || sp.x > innerWidth+8 || sp.y > innerHeight+8) continue;
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, view.s > 0.4 ? 2.4 : 1.6, 0, Math.PI*2);
-      ctx.fillStyle = p.color || catColor(p.cat);
-      ctx.globalAlpha = 0.7; ctx.fill(); ctx.globalAlpha = 1;
-      n++;
+    if(view.s < OVERVIEW_S){
+      const ok = overviewKeyNow();
+      if(ok !== overviewKeyV){ overviewKeyV = ok; renderOverview(); }
+      if(overviewCv){
+        ctx.globalAlpha = 0.85;
+        ctx.drawImage(overviewCv, view.ox, view.oy, IW*view.s, IH*view.s);
+        ctx.globalAlpha = 1;
+      }
+    } else if(staticCv && performance.now() < interactingUntil && staticView.s > 0){
+      // быстрый путь: старый слой со сдвигом/масштабом, без перерисовки точек
+      const k = view.s / staticView.s;
+      ctx.drawImage(staticCv,
+        view.ox - staticView.ox*k, view.oy - staticView.oy*k,
+        innerWidth*k, innerHeight*k);
+    } else {
+      const k = staticKeyNow();
+      if(k !== staticKey){ staticKey = k; renderStatic(); }
+      if(staticCv) ctx.drawImage(staticCv, 0, 0, innerWidth, innerHeight);
     }
-    ptsShown = n;
+  }
+  // пины — отдельный кешированный слой: видны на любом зуме, не зависят от
+  // «статики» и её децимации
+  if(showPins && pinnedPts.length && transform){
+    if(pinsCv && performance.now() < interactingUntil && pinsView.s > 0){
+      const k = view.s / pinsView.s;
+      ctx.drawImage(pinsCv,
+        view.ox - pinsView.ox*k, view.oy - pinsView.oy*k,
+        innerWidth*k, innerHeight*k);
+    } else {
+      const k = pinsKeyNow();
+      if(k !== pinsKey){ pinsKey = k; renderPins(); }
+      if(pinsCv) ctx.drawImage(pinsCv, 0, 0, innerWidth, innerHeight);
+    }
   }
   // markers (live entities)
   const mFresh = isFresh(markersTs);
@@ -268,11 +754,18 @@ function draw(){
     const sp = imgToScreen(m.px, m.py);
     if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
     ctx.globalAlpha = mFresh ? 1 : 0.4;
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI*2);
-    ctx.fillStyle = m.color || "#4fd6c8";
-    ctx.fill();
-    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+    const im = (view.s >= ICON_MIN_S && m.icon != null) ? iconFor(m.icon) : null;
+    if(im){
+      ctx.drawImage(im, sp.x - 10, sp.y - 10, 20, 20);
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, 11, 0, Math.PI*2);
+      ctx.strokeStyle = "rgba(255,90,90,.75)"; ctx.lineWidth = 1.6; ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI*2);
+      ctx.fillStyle = m.color || "#4fd6c8";
+      ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+    }
     if(m.label && view.s > 0.25 && mFresh){
       ctx.font = "12px ui-monospace,monospace";
       ctx.fillStyle = "rgba(223,231,239,.9)";
@@ -280,16 +773,22 @@ function draw(){
     }
     ctx.globalAlpha = 1;
   }
+  // трейсеры к ближайшим пинам — под игроком, поверх маркеров
+  drawTracers();
   // player
   if(showPlayer && player){
     const sp = imgToScreen(player.px, player.py);
     const live = isFresh(playerTs) && playerStatus === "ok";
-    // heading
-    if(typeof player.yaw === "number"){
-      const r = 18, a = player.yaw * Math.PI/180;
+    const hd = headingScreen(sp);
+    if(hd){
       ctx.globalAlpha = live ? 1 : 0.4;
-      ctx.beginPath(); ctx.moveTo(sp.x,sp.y);
-      ctx.lineTo(sp.x + Math.sin(a)*r, sp.y - Math.cos(a)*r);
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y);
+      ctx.lineTo(hd.cone1.x, hd.cone1.y);
+      ctx.lineTo(hd.cone2.x, hd.cone2.y);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255,90,122,.14)"; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(sp.x,sp.y); ctx.lineTo(hd.tip.x, hd.tip.y);
       ctx.strokeStyle="#ff5a7a"; ctx.lineWidth=2.5; ctx.stroke();
       ctx.globalAlpha = 1;
     }
@@ -314,6 +813,10 @@ function updateHud(){
   const mFresh = isFresh(markersTs);
   $("hmark").textContent = markers.length + (markers.length ? " · "+(mFresh?ageStr(markersTs):"STALE "+ageStr(markersTs)) : "");
   $("hmark").style.color = markers.length && !mFresh ? "#ffb020" : "";
+  $("hpins").textContent = pinnedCats.size
+    ? `${pinnedCats.size} кат. · ${pinsShown} на экране`
+    : "нет";
+  $("hpins").style.color = pinnedCats.size ? "var(--accent)" : "";
 
   const pFresh = isFresh(playerTs);
   let ptxt, pcol;
@@ -356,45 +859,316 @@ async function loadMarkers(){
       markers.push({ px, py, wx:m.wx, wy:m.wy, wz:m.wz, type:m.type, label:m.label, color:m.color });
     }
     draw();
+    updateNear();
   }catch(e){ /* no markers yet */ }
 }
 
-// ---- static points layer (separate from live entities) ----
+// ---- «рядом»: что у игрока под ногами и забрано ли ----
+const PRESENT_R = 9.0;       // сущность в этом радиусе = объект ещё стоит в мире
+const AUTO_R = 3.5;          // вплотную к точке
+const AUTO_STRIKES = 2;      // столько тиков подряд «нет» — считаем подобранным
+let nearStrikes = new Map();
+let nearSig = "";
+
+function updateNear(){
+  if(!playerWorld || !points.length){ nearList = []; nearStrikes.clear(); return; }
+  const pw = playerWorld;
+  const R = nearRadius, R2 = R * R;
+  const cand = [];
+  const x0 = Math.floor((pw.wx - R) / GRID_CELL), x1 = Math.floor((pw.wx + R) / GRID_CELL);
+  const z0 = Math.floor((pw.wz - R) / GRID_CELL), z1 = Math.floor((pw.wz + R) / GRID_CELL);
+  for(let cx = x0; cx <= x1; cx++){
+    for(let cz = z0; cz <= z1; cz++){
+      const cell = grid.get(gkey(cx, cz));
+      if(!cell) continue;
+      for(const p of cell){
+        const dx = p.wx - pw.wx, dz = p.wz - pw.wz;
+        const d2 = dx*dx + dz*dz;
+        if(d2 <= R2) cand.push({ p, d: Math.sqrt(d2), present: false });
+      }
+    }
+  }
+  const liveM = markers.filter(m => typeof m.wx === "number" && typeof m.wz === "number");
+  const P2 = PRESENT_R * PRESENT_R;
+  for(const c of cand){
+    for(const m of liveM){
+      const dx = m.wx - c.p.wx, dz = m.wz - c.p.wz;
+      if(dx*dx + dz*dz <= P2){ c.present = true; break; }
+    }
+  }
+  // живой сущности — иконку той wiki-точки, что стоит на ней же
+  const LINK2 = 10 * 10;
+  for(const m of liveM){
+    let best = null, bd = LINK2;
+    for(const c of cand){
+      const dx = m.wx - c.p.wx, dz = m.wz - c.p.wz;
+      const d2 = dx*dx + dz*dz;
+      if(d2 <= bd){ bd = d2; best = c.p; }
+    }
+    m.icon = best ? best.cat : null;
+  }
+  // авто-отметка: стоим вплотную, а в мире объекта нет -> подобран
+  const canAuto = isFresh(markersTs) && isFresh(playerTs) && playerStatus === "ok";
+  const seen = new Set();
+  if(canAuto) for(const c of cand){
+    const id = c.p.id;
+    if(id == null || collected.has(id) || c.d > AUTO_R || c.present) continue;
+    const s = (nearStrikes.get(id) || 0) + 1;
+    nearStrikes.set(id, s); seen.add(id);
+    if(s >= AUTO_STRIKES){ collected.add(id); saveCollected(); }
+  }
+  for(const k of [...nearStrikes.keys()]) if(!seen.has(k)) nearStrikes.delete(k);
+
+  cand.sort((a,b)=> a.d - b.d);
+  nearList = cand.slice(0, 40);
+  renderNear();
+}
+
+function nearRow(c, i){
+  const p = c.p;
+  const done = p.id != null && collected.has(p.id);
+  const st = done ? '<span class="st done">собрано</span>'
+    : c.present ? '<span class="st yes">в мире</span>'
+    : '<span class="st no">пусто</span>';
+  return `<div class="np" data-i="${i}">`+
+    `<img src="icons/${p.cat}.png" alt="" onerror="this.style.visibility='hidden'">`+
+    `<span class="nm">${(p.name||(""+p.cat)).replace(/[<&]/g,"")}</span>`+
+    `<span class="ds">${c.d.toFixed(0)} м</span>${st}`+
+    `<button class="mk" data-mark="${p.id}" title="переключить «собрано»">${done?"↺":"✓"}</button></div>`;
+}
+
+function renderNear(){
+  $("hnear").textContent = nearList.length ? `${nearList.length} · ${nearRadius}м` : "0";
+  const panel = $("nearpanel");
+  if(!panel.classList.contains("on")) return;
+  const sig = nearList.map(c=>`${c.p.id}:${c.d.toFixed(0)}:${c.present?1:0}:${collected.has(c.p.id)?1:0}`).join("|");
+  if(sig === nearSig) return;
+  nearSig = sig;
+  $("nearnote").textContent = playerWorld
+    ? `радиус ${nearRadius} м · найдено ${nearList.length} · собрано всего ${collected.size}`
+    : "нет позиции игрока — бэкенд не отдаёт player.json";
+  $("nearlist").innerHTML = nearList.length
+    ? nearList.map((c,i)=>nearRow(c,i)).join("")
+    : '<p style="margin:0;color:var(--dim);font-size:11px">в этом радиусе пусто</p>';
+}
+
+function toggleNear(){
+  const on = !$("nearpanel").classList.contains("on");
+  $("nearpanel").classList.toggle("on", on);
+  $("nearbtn").style.borderColor = on ? "var(--accent)" : "";
+  if(on){
+    if(calib.active) toggleCalib();
+    if($("diagpanel").classList.contains("on")) toggleDiag();
+    if($("layerpanel").classList.contains("on")) toggleLayers();
+    nearSig = ""; renderNear();
+  }
+}
+
+function focusPoint(p){
+  if(!p || !transform) return;
+  const q = worldToPixel(p.wx, p.wz);
+  if(!q) return;
+  view.s = Math.max(view.s, 1.1);
+  view.ox = innerWidth/2  - q.x*view.s;
+  view.oy = innerHeight/2 - q.y*view.s;
+  draw();
+}
+
+$("nearbtn").onclick = toggleNear;
+$("nearlist").addEventListener("click", e=>{
+  const mk = e.target.closest("[data-mark]");
+  if(mk){
+    const id = Number(mk.dataset.mark);
+    if(collected.has(id)) collected.delete(id); else collected.add(id);
+    saveCollected(); nearSig = ""; renderNear(); draw();
+    return;
+  }
+  const row = e.target.closest(".np");
+  if(row){
+    const c = nearList[Number(row.dataset.i)];
+    if(c) focusPoint(c.p);
+  }
+});
+$("nearmark").onclick = ()=>{
+  const near = nearList.filter(c=> c.d <= 25 && c.p.id != null);
+  for(const c of near) collected.add(c.p.id);
+  saveCollected(); nearSig = ""; renderNear(); draw();
+};
+$("nearclear").onclick = ()=>{
+  if(!collected.size) return;
+  if(!confirm(`Сбросить отметки «собрано» (${collected.size} шт.)?`)) return;
+  collected.clear(); saveCollected(); nearSig = ""; renderNear(); draw();
+};
+
+
 function catColor(cat){
   const h = (Math.abs(cat|0) * 47) % 360;
   return `hsl(${h} 60% 62%)`;
 }
 
+const ICON_MIN_S = 0.7;              // ниже этого зума иконки не грузим — точки
+const OVERVIEW_S = 0.2;              // ниже — рисуем из готового обзорного битмапа
+const OSCALE = 0.1;                  // масштаб обзорного битмапа (11264×9728 → 1126×973)
+const COLLECT_KEY = "gsmap.collected.v1";
+const PIN_KEY = "gsmap.pins.v1";         // [id категорий, закреплённых как пины]
+const PINOPT_KEY = "gsmap.pinopts.v1";   // {tracers: bool, count: int}
+let overviewCv = null, overviewKeyV = "";
+
+function loadCollected(){
+  try{
+    const raw = JSON.parse(localStorage.getItem(COLLECT_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  }catch(e){ return new Set(); }
+}
+function saveCollected(){
+  collectVer++;
+  invalidateStatic();
+  pinsVer++;
+  computeTracers();
+  try{ localStorage.setItem(COLLECT_KEY, JSON.stringify([...collected])); }catch(e){}
+}
+
+function loadPins(){
+  pinsFirstRun = localStorage.getItem(PIN_KEY) === null;
+  try{
+    const raw = JSON.parse(localStorage.getItem(PIN_KEY) || "[]");
+    pinnedCats = new Set((Array.isArray(raw) ? raw : []).map(Number).filter(Number.isFinite));
+  }catch(e){ pinnedCats = new Set(); }
+  try{
+    const o = JSON.parse(localStorage.getItem(PINOPT_KEY) || "{}");
+    if(typeof o.tracers === "boolean") showTracers = o.tracers;
+    if(Number.isFinite(o.count)) tracerMax = Math.max(0, Math.min(10, o.count | 0));
+    if(typeof o.show === "boolean") showPins = o.show;
+  }catch(e){}
+}
+function savePins(){
+  pinsVer++;
+  try{ localStorage.setItem(PIN_KEY, JSON.stringify([...pinnedCats])); }catch(e){}
+  try{ localStorage.setItem(PINOPT_KEY, JSON.stringify({ tracers: showTracers, count: tracerMax, show: showPins })); }catch(e){}
+}
+
+// Группы, которые имеет смысл закрепить одним кликом. Имена берутся из
+// groups.json, поэтому пресет ищется по названию группы, а не по id.
+const PIN_PRESETS = [
+  { key:"chest",  title:"сундуки",   groups:["Chests","Puzzle Chest"] },
+  { key:"oculi",  title:"окулусы",   match:/^(anemo|geo|electro|dendro|hydro|pyro|cryo|luno)culus$/i },
+  { key:"tp",     title:"телепорты", groups:["Waypoints"] },
+  { key:"spec",   title:"ресурсы",   groups:["Local Specialties"] },
+];
+
+function presetCats(p){
+  const out = [];
+  for(const [k,v] of Object.entries(labelInfo)){
+    const g = groupNames[v && v.g] || "";
+    if(p.groups && p.groups.includes(g)){ out.push(+k); continue; }
+    if(p.match && v && p.match.test(v.n || "")){ out.push(+k); continue; }
+  }
+  return out;
+}
+
+function applyPreset(p){
+  const cats = presetCats(p);
+  if(!cats.length) return;
+  const allIn = cats.every(c => pinnedCats.has(c));
+  for(const c of cats){ if(allIn) pinnedCats.delete(c); else pinnedCats.add(c); }
+  pinsChanged();
+}
+
+function pinsChanged(){
+  savePins();
+  rebuildPins();
+  invalidateStatic();
+  overviewKeyV = "";
+  pinsKey = "";
+  renderPinPresets();
+  draw();
+}
+
+function rebuildPins(){
+  pinnedPts = pinnedCats.size ? points.filter(p => pinnedCats.has(p.cat)) : [];
+  pinsKey = "";
+  computeTracers();
+}
+
+let iconRedrawTimer = 0;
+
+function iconFor(lid){
+  let im = iconCache.get(lid);
+  if(im) return (im.complete && im.naturalWidth) ? im : null;
+  im = new Image();
+  im.decoding = "async";
+  im.onload = ()=>{
+    iconsLoaded++;
+    // не дёргаем кадр на каждую из 719 иконок — собираем в один проход
+    if((view.s >= ICON_MIN_S || pinnedPts.length) && !iconRedrawTimer){
+      iconRedrawTimer = setTimeout(()=>{ iconRedrawTimer = 0; invalidateStatic(); pinsKey = ""; draw(); }, 150);
+    }
+  };
+  im.src = `icons/${lid}.png`;
+  iconCache.set(lid, im);
+  return null;
+}
+
 async function loadPoints(){
+  collected = loadCollected();
   try{
     const r = await fetch("points.json", {cache:"no-store"});
     if(!r.ok) throw 0;
     const raw = await r.json();
     const arr = Array.isArray(raw) ? raw : (raw.points || []);
-    labelNames = (!Array.isArray(raw) && raw.labels) ? raw.labels : {};
+    // v2: labels — объекты {n,g}; v1: просто имена
+    const rawLabels = (!Array.isArray(raw) && raw.labels) ? raw.labels : {};
+    labelNames = {}; labelInfo = {};
+    for(const [k,v] of Object.entries(rawLabels)){
+      if(v && typeof v === "object"){
+        labelInfo[k] = v;
+        labelNames[k] = v.n || ("#"+k);
+      } else {
+        labelNames[k] = v;
+      }
+    }
+    groupNames = (!Array.isArray(raw) && raw.groups) ? raw.groups : {};
     points = [];
     for(const p of arr){
       if(typeof p.wx !== "number" || typeof p.wz !== "number") continue;
+      const cat = (p.l ?? p.label_id ?? p.cat ?? 0);
       points.push({
-        wx: p.wx, wz: p.wz,
-        cat: (p.l ?? p.label_id ?? p.cat ?? 0),
+        id: (p.i ?? p.id ?? null),
+        wx: p.wx, wz: p.wz, cat,
         area: (p.a ?? p.area_id ?? p.area ?? 0),
         zlvl: (p.z ?? p.z_level ?? p.zlvl ?? 0),
         color: p.color,
+        name: labelNames[cat] || ("#"+cat),
       });
     }
     projectPoints();
     populateFilters();
+    buildGrid();
+    rebuildPins();
+    renderPinPresets();
+    // первый запуск: сундуки, окулусы и телепорты закреплены сразу —
+    // это то, ради чего пины и делались
+    if(pinsFirstRun && !pinnedCats.size && points.length){
+      for(const pr of PIN_PRESETS.slice(0, 3))
+        for(const c of presetCats(pr)) pinnedCats.add(c);
+      pinsFirstRun = false;
+      pinsChanged();
+      buildCatList($("l-catsearch").value || "");
+    }
+    $("l-pinscount").textContent = pinnedCats.size;
     $("l-ptscount").textContent = points.length;
     const nc = new Set(points.map(p=>p.cat)).size;
-    $("l-catnote").textContent = `${nc} кат.`;
+    $("l-catnote").textContent = `${nc} кат. · ${collected.size} собрано`;
     draw();
+    // прогреваем иконки, когда карта уже отрисована
+    setTimeout(()=>{ for(const id of Object.keys(labelInfo)) iconFor(id); }, 200);
   }catch(e){ points = []; $("l-ptscount").textContent = "0 (нет points.json)"; }
 }
 
 function projectPoints(){
-  if(!transform) return;
-  for(const p of points){ const q = worldToPixel(p.wx, p.wz); if(!q) continue; p.px = q.x; p.py = q.y; }
+  // Проекция теперь считается на лету только для видимых точек — держать
+  // px/py для 90k записей и пересчитывать их при каждом сдвиге вида не нужно.
+  invalidateStatic();
 }
 
 function populateFilters(){
@@ -415,11 +1189,31 @@ function buildCatList(search){
     const q = search.toLowerCase();
     cats = cats.filter(([id])=> (labelNames[id]||("#"+id)).toLowerCase().includes(q));
   }
-  cats = cats.slice(0, 80);
-  $("l-catlist").innerHTML = cats.map(([id,c])=>{
-    const on = filtCats ? filtCats.has(id) : true;
-    return `<label><input type="checkbox" data-cat="${id}" ${on?"checked":""}> ${labelNames[id]||("#"+id)} <span class="cnt">${c}</span></label>`;
-  }).join("");
+  // группируем по корневой категории (Waypoints / Chests / Ores …)
+  const byGroup = new Map();
+  for(const [id,c] of cats){
+    const g = (labelInfo[id] && labelInfo[id].g) || 0;
+    if(!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push([id,c]);
+  }
+  const gname = g => groupNames[g] || (g ? "группа "+g : "прочее");
+  const groups = [...byGroup.entries()].sort((a,b)=> gname(a[0]).localeCompare(gname(b[0])));
+  const html = [];
+  for(const [g, list] of groups){
+    const total = list.reduce((s,x)=>s+x[1],0);
+    html.push(`<div class="grp"><b class="gh">${gname(g)} <span class="cnt">${total}</span></b>`);
+    for(const [id,c] of list.slice(0, 200)){
+      const on = filtCats ? filtCats.has(id) : true;
+      const pin = pinnedCats.has(id);
+      html.push(`<div class="catrow"><label><input type="checkbox" data-cat="${id}" ${on?"checked":""}>`+
+        `<img class="ico" src="icons/${id}.png" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`+
+        `${labelNames[id]||("#"+id)} <span class="cnt">${c}</span></label>`+
+        `<button class="pinbtn${pin?" on":""}" data-pin="${id}" title="пин: видно на любом зуме">${pin?"★":"☆"}</button></div>`);
+    }
+    html.push(`</div>`);
+  }
+  $("l-catlist").innerHTML = html.join("") ||
+    '<p style="margin:0;color:var(--dim);font-size:11px">ничего не найдено</p>';
   $("l-catlist").querySelectorAll("input").forEach(el=>el.onchange=readCats);
 }
 
@@ -436,6 +1230,53 @@ $("l-allcat").onchange = ()=>{
 };
 $("l-catsearch").oninput = ()=> buildCatList($("l-catsearch").value||"");
 
+// --- пины: кнопка на каждой категории + пресеты ---
+function renderPinPresets(){
+  const box = $("l-presets");
+  if(!box) return;
+  const parts = PIN_PRESETS.map(p => {
+    const cats = presetCats(p);
+    const on = cats.length > 0 && cats.every(c => pinnedCats.has(c));
+    const cnt = cats.length ? `<span class="cnt">${cats.length}</span>` : "";
+    return `<button data-preset="${p.key}" class="${on?"on":""}">${p.title} ${cnt}</button>`;
+  });
+  parts.push(`<button data-preset="__none">снять все</button>`);
+  box.innerHTML = parts.join("");
+  $("l-pinscount").textContent = pinnedCats.size;
+}
+
+$("l-presets").addEventListener("click", e=>{
+  const b = e.target.closest("[data-preset]");
+  if(!b) return;
+  const key = b.dataset.preset;
+  if(key === "__none"){
+    pinnedCats.clear(); pinsChanged(); buildCatList($("l-catsearch").value||"");
+    return;
+  }
+  const p = PIN_PRESETS.find(x => x.key === key);
+  if(p){ applyPreset(p); buildCatList($("l-catsearch").value||""); }
+});
+
+$("l-catlist").addEventListener("click", e=>{
+  const b = e.target.closest("[data-pin]");
+  if(!b) return;
+  e.preventDefault();
+  const id = Number(b.dataset.pin);
+  if(pinnedCats.has(id)) pinnedCats.delete(id); else pinnedCats.add(id);
+  b.classList.toggle("on", pinnedCats.has(id));
+  b.textContent = pinnedCats.has(id) ? "★" : "☆";
+  pinsChanged();
+});
+
+$("l-showpins").onchange = e=>{ showPins = e.target.checked; savePins(); invalidateStatic(); draw(); };
+$("l-showtracers").onchange = e=>{
+  showTracers = e.target.checked; savePins(); computeTracers(); draw();
+};
+$("l-tracern").onchange = e=>{
+  const v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+  e.target.value = v; tracerMax = v; savePins(); computeTracers(); draw();
+};
+
 function readFilters(){
   const a = [...$("l-area").querySelectorAll("input")];
   const z = [...$("l-zlvl").querySelectorAll("input")];
@@ -443,6 +1284,8 @@ function readFilters(){
   const zsel = z.filter(e=>e.checked).map(e=>+e.dataset.zlvl);
   filtAreas = asel.length===a.length ? null : new Set(asel);
   filtZlvl  = zsel.length===z.length ? null : new Set(zsel);
+  pinsKey = "";
+  computeTracers();
   draw();
 }
 
@@ -453,6 +1296,7 @@ function toggleLayers(){
   if(on){
     if(calib.active) toggleCalib();
     if($("diagpanel").classList.contains("on")) toggleDiag();
+    if($("nearpanel").classList.contains("on")) toggleNear();
     draw();
   }
 }
@@ -461,6 +1305,11 @@ $("layerbtn").onclick = toggleLayers;
 $("l-showstatic").onchange = e=>{ showStatic = e.target.checked; draw(); };
 $("l-showlive").onchange   = e=>{ showLive = e.target.checked; draw(); };
 $("l-showplayer").onchange = e=>{ showPlayer = e.target.checked; draw(); };
+$("l-showcollected").onchange = e=>{ showCollected = e.target.checked; draw(); };
+$("l-radius").onchange = e=>{
+  const v = Math.max(20, Math.min(400, Number(e.target.value) || 80));
+  e.target.value = v; nearRadius = v; nearSig = ""; updateNear(); draw();
+};
 $("l-clear").onclick = ()=>{
   $("l-area").querySelectorAll("input").forEach(e=>e.checked=true);
   $("l-zlvl").querySelectorAll("input").forEach(e=>e.checked=true);
@@ -495,6 +1344,8 @@ async function pollPlayer(){
     }
   }catch(e){ fetched = false; }
   if(!fetched) playerStatus = "offline";
+  updateNear();
+  computeTracers();
   if($("diagpanel").classList.contains("on")) renderDiag();
   draw();
 }
@@ -739,6 +1590,11 @@ function boot(){
     IW = img.naturalWidth; IH = img.naturalHeight;
     fit();
     const l = $("load"); l.style.opacity = 0; setTimeout(()=>l.remove(), 450);
+    loadPins();
+    $("l-showpins").checked = showPins;
+    $("l-showtracers").checked = showTracers;
+    $("l-tracern").value = tracerMax;
+    renderPinPresets();
     try{ const saved=JSON.parse(localStorage.getItem(CALIB_KEY)||"[]"); if(Array.isArray(saved)) calib.pts=saved; }catch(e){}
     let savedT=null;
     try{ savedT=JSON.parse(localStorage.getItem(TRANSFORM_KEY)||"null"); }catch(e){}
