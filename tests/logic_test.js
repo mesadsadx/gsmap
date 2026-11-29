@@ -89,6 +89,12 @@ ok(L.canAutoCollect(rec, 31.0, "Enemies") === true, "побеждённый вр
 ok(L.canAutoCollect(rec, 33.0, "Enemies") === false, "враг далеко — исчезновение не считаем победой");
 ok(L.canAutoCollect(rec, 3.0, "Waypoints") === false, "телепорт автоотметкой не трогаем");
 ok(L.canAutoCollect(L.newRecord(), 1.0, "Chests") === false, "никогда не видели — не отмечаем");
+const visitChest = Object.assign(L.newRecord(), { visitMiss: L.CFG.chestVisitTicks });
+ok(L.canAutoVisitChest(visitChest, 3.0, "Chests", 5), "визит вплотную + активный мир -> сундук отмечается");
+ok(!L.canAutoVisitChest(visitChest, 5.0, "Chests", 5), "слишком далеко — не отмечаем");
+ok(!L.canAutoVisitChest(visitChest, 3.0, "Puzzle Chest", 5), "головоломочный сундук не отмечаем этим способом");
+ok(!L.canAutoVisitChest(visitChest, 3.0, "Chests", 0), "без живых сущностей рядом область может быть выгружена");
+ok(!L.canAutoVisitChest(L.newRecord(), 3.0, "Chests", 5), "без подтверждённых тиков визита не отмечаем");
 
 // «никогда не видели» не превращается в gone даже после сотни пропусков
 let never = L.newRecord();
