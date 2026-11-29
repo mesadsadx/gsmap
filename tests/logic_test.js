@@ -84,7 +84,9 @@ const cfg = L.CFG;
 ok(L.canAutoCollect(rec, 3.0, "Chests") === false, "gone, но пропусков мало для автоотметки");
 for (let i = 0; i < cfg.autoTicks; i++) rec = L.observe(rec, false);
 ok(L.canAutoCollect(rec, 3.0, "Chests") === true, "видели + исчез + вплотную -> собрано");
-ok(L.canAutoCollect(rec, 9.0, "Chests") === false, "далеко — не отмечаем");
+ ok(L.canAutoCollect(rec, 9.0, "Chests") === false, "далеко — ресурс не отмечаем");
+ok(L.canAutoCollect(rec, 31.0, "Enemies") === true, "побеждённый враг отмечается в радиусе боя");
+ok(L.canAutoCollect(rec, 33.0, "Enemies") === false, "враг далеко — исчезновение не считаем победой");
 ok(L.canAutoCollect(rec, 3.0, "Waypoints") === false, "телепорт автоотметкой не трогаем");
 ok(L.canAutoCollect(L.newRecord(), 1.0, "Chests") === false, "никогда не видели — не отмечаем");
 
@@ -99,6 +101,8 @@ eq(L.statusLabel(L.newRecord(), false).key, "unseen", "не видели");
 eq(L.statusLabel({ seen: true, s: "present" }, false).key, "present", "в мире");
 eq(L.statusLabel({ seen: true, s: "gone" }, false).key, "gone", "исчез");
 eq(L.statusLabel({ seen: true, s: "gone" }, true).key, "collected", "собрано важнее");
+eq(L.statusLabel({ seen: true, s: "gone" }, true, "Enemies"),
+   { key: "defeated", text: "побеждён" }, "для врага отдельная подпись");
 
 // ---------- курс ----------
 const near = (a, b) => Math.abs(a - b) < 1e-6;
