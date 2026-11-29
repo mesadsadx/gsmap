@@ -1408,10 +1408,10 @@ function buildCatList(search){
     };
   });
   $("l-catlist").querySelectorAll('input[data-cat]').forEach(el=>el.onchange=readCats);
+  syncCategoryControls();
 }
 
 function syncCategoryControls(){
-  const total = points.reduce((n,p)=>n+1,0);
   const selected = filtCats ? filtCats.size : new Set(points.map(p=>p.cat)).size;
   const all = !filtCats;
   $("l-allcats-on").disabled = all;
@@ -1530,8 +1530,9 @@ $("l-radius").onchange = e=>{
 $("l-clear").onclick = ()=>{
   $("l-area").querySelectorAll("input").forEach(e=>e.checked=true);
   $("l-zlvl").querySelectorAll("input").forEach(e=>e.checked=true);
-  $("l-allcat").checked = true; filtCats = null;
+  filtCats = null;
   buildCatList($("l-catsearch").value||"");
+  syncCategoryControls();
   readFilters();
 };
 
