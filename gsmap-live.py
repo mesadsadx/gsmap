@@ -380,7 +380,7 @@ def main():
     ap.add_argument("--pid", type=int, help="PID игры; при потере процесса — авто-поиск")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--loop", action="store_true")
-    ap.add_argument("--interval", type=float, default=0.2)
+    ap.add_argument("--interval", type=float, default=0.1, help="интервал опроса игры в секундах (по умолчанию 10 Гц)")
     a = ap.parse_args()
 
     m, pid = open_game(a.pid)
