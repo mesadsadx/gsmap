@@ -62,11 +62,13 @@
   // доходил только до статики, поэтому выключенные «цветы» продолжали гореть
   // живыми маркерами у игрока.
   //   filt === null  -> включено всё
-  //   cat == null    -> категория неизвестна (живая сущность без wiki-точки),
-  //                     фильтру не подчиняется: прятать нечего.
-  function catShown(filt, cat) {
+  //   cat == null    -> категория неизвестна (живая сущность без wiki-точки):
+  //                     у неё нет пункта в списке категорий, поэтому её держит
+  //                     отдельный переключатель allowUnknown («неизвестные
+  //                     объекты», по умолчанию включён).
+  function catShown(filt, cat, allowUnknown) {
+    if (cat == null) return allowUnknown !== false;
     if (!filt) return true;
-    if (cat == null) return true;
     return filt.has(cat);
   }
 
@@ -185,8 +187,116 @@
     return out;
   }
 
+  // ---------- пирамида тайлов ----------
+  // Вся геометрия уровня — здесь, без DOM: её гоняют и браузер, и node-тесты.
+  const TILEP = {
+    margin: 1,          // сколько тайлов в запас грузим вокруг кадра
+    maxAttempts: 2,     // попыток на тайл, дальше он считается битым
+    retryMs: 4000,      // пауза между попытками
+  };
+
+  // Индекс уровня: кратчайший, у которого пиксель не меньше пикселя устройства.
+  // Нет такого — самый крупный уровень.
+  function levelIndexFor(scales, s, dpr) {
+    if (!scales || !scales.length) return -1;
+    const scale = (typeof s === "number" && s > 0) ? s : 0;
+    const rat = (typeof dpr === "number" && dpr > 0) ? dpr : 1;
+    const need = scale * rat;
+    for (let i = 0; i < scales.length; i++) if (scales[i] >= need) return i;
+    return scales.length - 1;
+  }
+
+  // Видимый прямоугольник в пикселях базового изображения.
+  function viewRect(view, w, h) {
+    if (!view || !(view.s > 0)) return null;
+    return {
+      x0: -view.ox / view.s,
+      y0: -view.oy / view.s,
+      x1: (w - view.ox) / view.s,
+      y1: (h - view.oy) / view.s,
+    };
+  }
+
+  // Тайлы уровня, попадающие в прямоугольник (margin — запас в целых тайлах).
+  // Каждый тайл отдаёт СВОЙ прямоугольник в базовых пикселях: у крайних правых
+  // и нижних он меньше tile/scale, тянуть их как полноразмерные нельзя.
+  //   vis — пересекается с кадром (рисуем), иначе только грузим
+  //   d   — расстояние до центра кадра, для приоритета загрузки
+  function tilesInRect(level, tile, rect, margin, mapW, mapH) {
+    const out = [];
+    if (!level || !rect || !(tile > 0)) return out;
+    const k = level.scale;
+    const nx = level.nx, ny = level.ny;
+    if (!(k > 0) || !(nx > 0) || !(ny > 0)) return out;
+    const m = margin > 0 ? Math.floor(margin) : 0;
+    const cx = (rect.x0 + rect.x1) / 2, cy = (rect.y0 + rect.y1) / 2;
+    const tx0 = Math.max(0, Math.floor(rect.x0 * k / tile) - m);
+    const tx1 = Math.min(nx - 1, Math.floor((rect.x1 * k - 1e-6) / tile) + m);
+    const ty0 = Math.max(0, Math.floor(rect.y0 * k / tile) - m);
+    const ty1 = Math.min(ny - 1, Math.floor((rect.y1 * k - 1e-6) / tile) + m);
+    const full = tile / k;
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const by0 = ty * tile / k;
+      const by1 = Math.min((ty + 1) * tile, level.h) / k;
+      if (!(by1 > by0)) continue;
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const bx0 = tx * tile / k;
+        const bx1 = Math.min((tx + 1) * tile, level.w) / k;
+        if (!(bx1 > bx0)) continue;
+        const ex = (bx0 + bx1) / 2 - cx, ey = (by0 + by1) / 2 - cy;
+        out.push({
+          tx: tx, ty: ty,
+          bx0: bx0, by0: by0, bx1: bx1, by1: by1,
+          partial: (bx1 - bx0) < full - 1e-6 || (by1 - by0) < full - 1e-6,
+          vis: bx1 > rect.x0 && bx0 < rect.x1 && by1 > rect.y0 && by0 < rect.y1,
+          d: ex * ex + ey * ey,
+        });
+      }
+    }
+    out.sort(function (a, b) { return a.d - b.d; });
+    return out;
+  }
+
+  function tileKey(scale, tx, ty) {
+    return scale.toFixed(2) + "/" + tx + "_" + ty;
+  }
+
+  // Задание очереди живо, только если это тот же уровень и тайл ещё в кадре
+  // (с запасом). Всё остальное — устарело: пользователь уже уехал.
+  function jobWanted(job, want) {
+    if (!job || !want) return false;
+    if (job.scale !== want.scale) return false;
+    return job.tx >= want.tx0 && job.tx <= want.tx1 &&
+           job.ty >= want.ty0 && job.ty <= want.ty1;
+  }
+
+  function splitQueue(jobs, want) {
+    const keep = [], drop = [];
+    const list = jobs || [];
+    for (let i = 0; i < list.length; i++) {
+      if (jobWanted(list[i], want)) keep.push(list[i]);
+      else drop.push(list[i]);
+    }
+    return { keep: keep, drop: drop };
+  }
+
+  // Прямоугольник запроса: все тайлы из tilesInRect, включая запас.
+  function wantedRect(scale, tiles) {
+    if (!tiles || !tiles.length) return { scale: scale, tx0: 0, tx1: -1, ty0: 0, ty1: -1 };
+    let tx0 = Infinity, tx1 = -1, ty0 = Infinity, ty1 = -1;
+    for (let i = 0; i < tiles.length; i++) {
+      const q = tiles[i];
+      if (q.tx < tx0) tx0 = q.tx;
+      if (q.tx > tx1) tx1 = q.tx;
+      if (q.ty < ty0) ty0 = q.ty;
+      if (q.ty > ty1) ty1 = q.ty;
+    }
+    return { scale: scale, tx0: tx0, tx1: tx1, ty0: ty0, ty1: ty1 };
+  }
+
   return {
     CFG: CFG,
+    TILEP: TILEP,
     GROUP_TYPES: GROUP_TYPES,
     AUTO_GROUPS: AUTO_GROUPS,
     newRecord: newRecord,
@@ -201,5 +311,12 @@
     yawVector: yawVector,
     screenDir: screenDir,
     pruneRecords: pruneRecords,
+    levelIndexFor: levelIndexFor,
+    viewRect: viewRect,
+    tilesInRect: tilesInRect,
+    tileKey: tileKey,
+    jobWanted: jobWanted,
+    splitQueue: splitQueue,
+    wantedRect: wantedRect,
   };
 });

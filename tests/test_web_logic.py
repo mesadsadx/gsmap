@@ -79,7 +79,7 @@ class IndexHtmlTest(unittest.TestCase):
 
     def test_global_category_filter(self):
         """Фильтр категорий применяется ко всем слоям, а не только к статике."""
-        self.assertIn("function catOn(cat){ return GSLogic.catShown(filtCats, cat); }",
+        self.assertIn("function catOn(cat){ return GSLogic.catShown(filtCats, cat, showUnknown); }",
                       self.html)
         # статика и обзорный битмап
         self.assertIn("if(!catOn(p.cat)) return;", self.html)
@@ -113,6 +113,39 @@ class IndexHtmlTest(unittest.TestCase):
         draw = self.html[self.html.index("function draw(){"):]
         draw = draw[:draw.index("function ageStr(ts){")]
         self.assertNotIn("ctx.drawImage(img, view.ox", draw)
+
+    def test_unknown_toggle(self):
+        """«Неизвестные объекты» — отдельный переключатель, не часть списка категорий."""
+        self.assertIn('id="l-showunknown"', self.html)
+        self.assertIn("let showUnknown = true;", self.html)
+        self.assertIn("function setShowUnknown(on){", self.html)
+        # массовое отключение категорий гасит и неизвестные
+        off = self.html[self.html.index('$("l-allcats-off").onclick'):]
+        off = off[:off.index("};")]
+        self.assertIn("setShowUnknown(false);", off)
+        on = self.html[self.html.index('$("l-allcats-on").onclick'):]
+        on = on[:on.index("};")]
+        self.assertIn("setShowUnknown(true);", on)
+
+    def test_tile_fallback_and_queue(self):
+        """Дыр на глубоком зуме нет: слои рисуются снизу вверх, очередь режется."""
+        self.assertIn("function drawCachedLevel(lp, rect){", self.html)
+        self.assertIn("drawBaseImage(rect);", self.html)
+        # все уровни ниже текущего рисуются до текущего
+        body = self.html[self.html.index("function drawTiles(){"):]
+        body = body[:body.index("function drawMapBackground(){")]
+        self.assertIn("if(lp.scale >= l.scale) break;", body)
+        self.assertIn("drawCachedLevel(lp, rect);", body)
+        # приоритет, отмена устаревших, дедупликация, предел кеша
+        self.assertIn("tileQueue.sort((a, b) => a.prio - b.prio);", self.html)
+        self.assertIn("GSLogic.jobWanted(tileQueue[i], tileWanted)", self.html)
+        self.assertIn("tilePending.has(key)", self.html)
+        self.assertIn("tileCache.size > TILE_CACHE_MAX", self.html)
+        # битый тайл не повторяется бесконечно
+        self.assertIn("GSLogic.TILEP.maxAttempts", self.html)
+        self.assertIn("tileRetryAt.set(job.key", self.html)
+        # крайний тайл обрезается по источнику, а не растягивается
+        self.assertIn("ctx.drawImage(im, 0, 0, sw, sh, sp.x, sp.y, w, h);", self.html)
 
     def test_auto_mark_needs_observation(self):
         self.assertIn("GSLogic.canAutoCollect(c.rec, c.d, group)", self.html)

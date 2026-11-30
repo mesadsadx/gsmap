@@ -154,5 +154,61 @@ eq(Object.keys(pruned).length, 4, "обрезка до лимита");
 eq(Object.keys(pruned), ["p6", "p7", "p8", "p9"], "остаются самые свежие");
 eq(Object.keys(L.pruneRecords(many, 99)).length, 10, "под лимитом не режем");
 
+// ---------- пирамида тайлов: геометрия ----------
+const SC = [0.25, 0.5, 1, 2];
+eq(L.levelIndexFor(SC, 1, 1), 2, "зум 1, dpr 1 -> уровень 1.0");
+eq(L.levelIndexFor(SC, 1, 1.5), 3, "зум 1, dpr 1.5 -> уровень 2.0 (резкость под retina)");
+eq(L.levelIndexFor(SC, 0.5, 1), 1, "зум 0.5, dpr 1 -> 0.5");
+eq(L.levelIndexFor(SC, 0.5, 2), 2, "зум 0.5, dpr 2 -> 1.0");
+eq(L.levelIndexFor(SC, 8, 1), 3, "дальше максимума — максимум");
+eq(L.levelIndexFor(SC, 0.1, 1), 0, "ближе минимума — минимум");
+eq(L.levelIndexFor([], 1, 1), -1, "нет уровней — -1");
+
+// видимый прямоугольник при ox/oy и масштабе
+const vr = L.viewRect({ s: 2, ox: -100, oy: -50 }, 800, 600);
+eq([vr.x0, vr.y0, vr.x1, vr.y1], [50, 25, 450, 325], "viewRect в базовых пикселях");
+eq(L.viewRect({ s: 0, ox: 0, oy: 0 }, 800, 600), null, "нулевой зум — null");
+
+// тайлы в кадре: полный набор, сортировка по близости к центру
+const LV = { scale: 1, w: 11264, h: 9728, nx: 22, ny: 19, tile: 512 };
+const rect = { x0: 0, y0: 0, x1: 1200, y1: 700 };
+const ts = L.tilesInRect(LV, 512, rect, 0, 11264, 9728);
+eq(ts.length, 6, "кадр 1200×700 -> 3×2 тайла");
+ok(ts.every(t => t.vis), "все тайлы кадра видимы");
+eq(ts[0].tx, 1, "первый по близости — над центром кадра");
+ok(ts[0].d <= ts[ts.length - 1].d, "сортировка по расстоянию до центра");
+
+// крайние тайлы: карта не кратна 512 на уровне 0.25
+const LV0 = { scale: 0.25, w: 2816, h: 2432, nx: 6, ny: 5 };
+const edgeT = L.tilesInRect(LV0, 512, { x0: 11000, y0: 9500, x1: 12000, y1: 10000 }, 0, 11264, 9728);
+const last = edgeT[edgeT.length - 1];
+ok(edgeT.some(t => t.partial), "у уровня 0.25 есть неполные тайлы");
+ok(last.bx1 <= 11264 + 1e-9 && last.by1 <= 9728 + 1e-9, "край не выходит за карту");
+ok((last.by1 - last.by0) < 512 / 0.25 + 1e-9, "неполный тайл ниже полного");
+
+// ключи и фильтрация очереди
+eq(L.tileKey(1, 3, 4), "1.00/3_4", "ключ тайла");
+const want = { scale: 1, tx0: 2, tx1: 5, ty0: 2, ty1: 4 };
+ok(L.jobWanted({ scale: 1, tx: 3, ty: 3 }, want), "задание в кадре — нужно");
+ok(!L.jobWanted({ scale: 1, tx: 9, ty: 3 }, want), "задание за кадром — нет");
+ok(!L.jobWanted({ scale: 2, tx: 3, ty: 3 }, want), "другой уровень — нет");
+const sp = L.splitQueue([
+  { scale: 1, tx: 3, ty: 3 },
+  { scale: 1, tx: 40, ty: 3 },
+  { scale: 2, tx: 3, ty: 3 },
+], want);
+eq(sp.keep.length, 1, "splitQueue оставляет нужное");
+eq(sp.drop.length, 2, "splitQueue выбрасывает устаревшее");
+eq(L.wantedRect(1, []), { scale: 1, tx0: 0, tx1: -1, ty0: 0, ty1: -1 }, "пустой кадр — пустой запрос");
+eq(L.wantedRect(1, [{ tx: 2, ty: 3 }, { tx: 5, ty: 7 }]),
+   { scale: 1, tx0: 2, tx1: 5, ty0: 3, ty1: 7 }, "габарит запроса");
+
+// ---------- неизвестные объекты ----------
+eq(L.catShown(null, null, true), true, "filt=null, неизвестные включены");
+eq(L.catShown(null, null, false), false, "filt=null, неизвестные выключены — скрыто");
+eq(L.catShown(new Set([5]), null, true), true, "неизвестные не зависят от списка категорий");
+eq(L.catShown(new Set([5]), 5, false), true, "известная категория при выключенных неизвестных видна");
+eq(L.catShown(new Set([5]), 6, true), false, "выключенная категория скрыта");
+
 console.log(`passed ${passed}, failed ${failed}`);
 process.exit(failed ? 1 : 0);

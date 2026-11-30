@@ -152,6 +152,7 @@
   <div class="grp">
     <label><input type="checkbox" id="l-showstatic" checked> статические точки <span class="cnt" id="l-ptscount">0</span></label>
     <label><input type="checkbox" id="l-showlive" checked> живые сущности</label>
+    <label><input type="checkbox" id="l-showunknown" checked> неизвестные объекты <span class="cnt" id="l-unknownts">—</span></label>
     <label><input type="checkbox" id="l-showplayer" checked> игрок</label>
     <label><input type="checkbox" id="l-showcollected" checked> собранные</label>
   </div>
@@ -230,13 +231,17 @@ const $ = id => document.getElementById(id);
 let img = null, IW = 0, IH = 0;
 let tileIdx = null;                         // {tile, levels[], base{w,h}, lowres}
 let tileLevels = [];                        // по возрастанию scale
+let tileScales = [];                        // только числа, для levelIndexFor
 let TILE = 512;
 let tilesShown = 0;
 let lowresScale = 0;                        // 25%-фон уже есть как один файл
-const tileCache = new Map();                // "scale/x_y" -> HTMLImageElement
-const tilePending = new Set();
+const tileCache = new Map();                // "scale/x_y" -> HTMLImageElement (LRU)
+const tilePending = new Set();              // ключи в полёте — второй раз не просим
+const tileFailed = new Map();               // ключ -> сколько раз упал
+const tileRetryAt = new Map();              // ключ -> когда можно пробовать снова
 const tileQueue = [];
 let tileActive = 0;
+let tileWanted = { scale: -1, tx0: 0, tx1: -1, ty0: 0, ty1: -1 };
 let view = { s: 0.1, ox: 0, oy: 0 };
 let followPlayer = false;
 let dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
@@ -263,7 +268,8 @@ let pinsVer = 0;                         // счётчик изменений н
 let pinsFirstRun = false;                // в хранилище ещё нет набора пинов
 let nearList = [];                       // [{p, d, present}] рядом с игроком
 let nearRadius = 80;                     // радиус панели «рядом», ед. мира
-let showCollected = true;                // рисовать уже собранные (приглушённо)
+let showCollected = true;
+let showUnknown = true;             // живые сущности без wiki-точки (цветы без id, монстры)                // рисовать уже собранные (приглушённо)
 let ptsShown = 0;
 let pinsShown = 0;
 let playerWorld = null;             // {wx,wz,yaw} как читает бэкенд
@@ -782,96 +788,157 @@ function drawTracers(){
   }
 }
 
-// Уровень пирамиды: кратчайший, у которого в одном пикселе уровня не меньше
-// пикселя устройства. Тогда браузер не растягивает текстуру и карта резкая.
+// ---- карта: пирамида тайлов ----
+// Порядок отрисовки — «художник»: сначала 25%-фон, потом все уровни ниже
+// текущего из кеша, последним — текущий уровень. Поэтому дыр не бывает:
+// недостающий тайл прикрыт родителем, а когда он догрузится, тот же участок
+// перекроется теми же пикселями в большем разрешении — без прыжка картинки.
 function tileLevelFor(s){
-  if(!tileLevels.length) return null;
-  const need = s * dpr;
-  for(const l of tileLevels) if(l.scale >= need) return l;
-  return tileLevels[tileLevels.length - 1];   // сильнее 200% — берём максимум
+  const i = GSLogic.levelIndexFor(tileScales, s, dpr);
+  return i < 0 ? null : tileLevels[i];
 }
 
 function tileScaleDir(scale){ return scale.toFixed(2); }
 
-function tileImage(l, tx, ty){
-  if(tx < 0 || ty < 0 || tx >= l.nx || ty >= l.ny) return null;
-  const key = tileScaleDir(l.scale) + "/" + tx + "_" + ty;
-  const hit = tileCache.get(key);
-  if(hit) return (hit.complete && hit.naturalWidth) ? hit : null;
-  if(!tilePending.has(key)){
-    tilePending.add(key);
-    tileQueue.push({ key, l, tx, ty });
-    pumpTiles();
+function drawBaseImage(rect){
+  if(!img || !img.complete || !img.naturalWidth || !rect) return;
+  const x0 = Math.max(0, rect.x0), y0 = Math.max(0, rect.y0);
+  const x1 = Math.min(IW, rect.x1), y1 = Math.min(IH, rect.y1);
+  if(!(x1 > x0) || !(y1 > y0)) return;
+  // Кроп источника по видимой области: растягивать весь файл на 90000 px
+  // незачем, а на глубоком зуме это ещё и дорого.
+  const kx = img.naturalWidth / IW, ky = img.naturalHeight / IH;
+  const sp = imgToScreen(x0, y0);
+  ctx.drawImage(img,
+    x0 * kx, y0 * ky, (x1 - x0) * kx, (y1 - y0) * ky,
+    sp.x, sp.y, (x1 - x0) * view.s, (y1 - y0) * view.s);
+}
+
+// Тайл тянется по своему прямоугольнику из tilesInRect. Крайний тайл меньше
+// полноразмерного, поэтому у него обрезается ещё и ИСТОЧНИК: иначе остаток
+// 512-пиксельного файла влезал бы в узкую полосу и карта у края плыла.
+function drawTileImage(im, q, scale){
+  const w = (q.bx1 - q.bx0) * view.s, h = (q.by1 - q.by0) * view.s;
+  if(!(w > 0) || !(h > 0)) return;
+  const sp = imgToScreen(q.bx0, q.by0);
+  if(q.partial){
+    const sw = (q.bx1 - q.bx0) * scale, sh = (q.by1 - q.by0) * scale;
+    ctx.drawImage(im, 0, 0, sw, sh, sp.x, sp.y, w, h);
+  } else {
+    // Перекрытие прячет шов между соседями при дробном масштабе.
+    ctx.drawImage(im, sp.x, sp.y, w + TILE_OVERDRAW, h + TILE_OVERDRAW);
   }
+}
+
+// Уровни ниже текущего: рисуем всё, что уже в кеше, ничего не запрашиваем.
+function drawCachedLevel(lp, rect){
+  const tiles = GSLogic.tilesInRect(lp, TILE, rect, 0, IW, IH);
+  for(const q of tiles){
+    if(!q.vis) continue;
+    const im = tileCache.get(GSLogic.tileKey(lp.scale, q.tx, q.ty));
+    if(!im || !im.complete || !im.naturalWidth) continue;
+    drawTileImage(im, q, lp.scale);
+  }
+}
+
+function tileImage(l, tx, ty, prio){
+  if(tx < 0 || ty < 0 || tx >= l.nx || ty >= l.ny) return null;
+  const key = GSLogic.tileKey(l.scale, tx, ty);
+  const hit = tileCache.get(key);
+  if(hit){
+    if(!(hit.complete && hit.naturalWidth)) return null;
+    tileCache.delete(key); tileCache.set(key, hit);     // LRU: свежий в конец
+    return hit;
+  }
+  if(tilePending.has(key)) return null;                 // уже в полёте — второй раз не просим
+  if((tileFailed.get(key) || 0) >= GSLogic.TILEP.maxAttempts) return null;
+  if((tileRetryAt.get(key) || 0) > performance.now()) return null;
+  tilePending.add(key);
+  tileQueue.push({ key, scale: l.scale, l, tx, ty, prio: prio || 0 });
+  pumpTiles();
   return null;
 }
 
 function pumpTiles(){
+  // Устаревшие задания выбрасываются до загрузки: пользователь уже уехал,
+  // и качать тайлы за границей кадра незачем.
+  let i = 0;
+  while(i < tileQueue.length){
+    if(!GSLogic.jobWanted(tileQueue[i], tileWanted)){
+      tilePending.delete(tileQueue[i].key);
+      tileQueue.splice(i, 1);
+    } else i++;
+  }
+  tileQueue.sort((a, b) => a.prio - b.prio);            // ближе к центру — раньше
   while(tileActive < TILE_CONCURRENCY && tileQueue.length){
     const job = tileQueue.shift();
+    if((tileFailed.get(job.key) || 0) >= GSLogic.TILEP.maxAttempts){
+      tilePending.delete(job.key);
+      continue;
+    }
     const im = new Image();
     im.decoding = "async";
     tileActive++;
     im.onload = ()=>{
       tileActive--;
       tilePending.delete(job.key);
+      tileRetryAt.delete(job.key);
       tileCache.set(job.key, im);
-      if(tileCache.size > TILE_CACHE_MAX){
-        for(const k of tileCache.keys()){
-          if(k === job.key) continue;
-          tileCache.delete(k);           // первый вставленный — самый давний
-          break;
-        }
+      while(tileCache.size > TILE_CACHE_MAX){
+        const oldest = tileCache.keys().next().value;
+        if(oldest === job.key) break;
+        tileCache.delete(oldest);
       }
       requestDraw();
       pumpTiles();
     };
-    im.onerror = ()=>{ tileActive--; tilePending.delete(job.key); pumpTiles(); };
+    im.onerror = ()=>{
+      tileActive--;
+      tilePending.delete(job.key);
+      const n = (tileFailed.get(job.key) || 0) + 1;
+      tileFailed.set(job.key, n);
+      // Повтор — с паузой и не больше maxAttempts раз за сессию: битый тайл
+      // не должен превращаться в бесконечный цикл запросов.
+      tileRetryAt.set(job.key, performance.now() + GSLogic.TILEP.retryMs * n);
+      pumpTiles();
+    };
     im.src = `tiles/${tileScaleDir(job.l.scale)}/${job.tx}_${job.ty}.webp`;
   }
 }
 
-// Рисует видимые тайлы текущего уровня. Недостающие ещё грузятся — под ними
-// уже лежит фон 25%, поэтому экран не мигает чёрным.
 function drawTiles(){
   const l = tileLevelFor(view.s);
-  if(!l) return;
-  const k = l.scale, t = TILE;
-  const bx0 = Math.max(0, -view.ox / view.s);
-  const by0 = Math.max(0, -view.oy / view.s);
-  const bx1 = Math.min(IW, (innerWidth - view.ox) / view.s);
-  const by1 = Math.min(IH, (innerHeight - view.oy) / view.s);
-  if(!(bx1 > bx0) || !(by1 > by0)){ tilesShown = 0; return; }
+  if(!l){ tilesShown = 0; return; }
+  const rect = GSLogic.viewRect(view, innerWidth, innerHeight);
+  if(!rect){ tilesShown = 0; return; }
 
-  const tx0 = Math.max(0, Math.floor(bx0 * k / t));
-  const tx1 = Math.min(l.nx - 1, Math.floor((bx1 * k - 1e-6) / t));
-  const ty0 = Math.max(0, Math.floor(by0 * k / t));
-  const ty1 = Math.min(l.ny - 1, Math.floor((by1 * k - 1e-6) / t));
-  const w = (t / k) * view.s;
+  drawBaseImage(rect);                                   // нижний слой — 25%-фон
+  for(const lp of tileLevels){
+    if(lp.scale >= l.scale) break;
+    if(lowresScale && Math.abs(lp.scale - lowresScale) < 1e-6) continue;
+    drawCachedLevel(lp, rect);                           // запасной слой
+  }
+
+  const tiles = GSLogic.tilesInRect(l, TILE, rect, GSLogic.TILEP.margin, IW, IH);
+  tileWanted = GSLogic.wantedRect(l.scale, tiles);
+  pumpTiles();                                           // очередь знает новый кадр
+
   let n = 0;
-  for(let ty = ty0; ty <= ty1; ty++){
-    for(let tx = tx0; tx <= tx1; tx++){
-      const im = tileImage(l, tx, ty);
-      if(!im) continue;
-      const sp = imgToScreen(tx * t / k, ty * t / k);
-      ctx.drawImage(im, sp.x, sp.y, w + TILE_OVERDRAW, w + TILE_OVERDRAW);
-      n++;
-    }
+  for(const q of tiles){
+    const im = tileImage(l, q.tx, q.ty, q.d);
+    if(!im || !q.vis) continue;
+    drawTileImage(im, q, l.scale);
+    n++;
   }
   tilesShown = n;
 }
 
 function drawMapBackground(){
   if(!img) return;
-  // Фон 25% дешёвый, но растягивать его на 300+% — это 90k×78k пикселей;
-  // на глубоком зуме тайлы закрывают экран сами.
-  if(!tileIdx || view.s < 3){
-    ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
+  if(!tileIdx || view.s < TILE_MIN_S){
+    drawBaseImage(GSLogic.viewRect(view, innerWidth, innerHeight));
+    return;
   }
-  if(!tileIdx || view.s < TILE_MIN_S) return;
-  const l = tileLevelFor(view.s);
-  // фон и тайлы одного уровня — это одни и те же пиксели, второй раз не надо
-  if(l && lowresScale && Math.abs(l.scale - lowresScale) < 1e-6) return;
   drawTiles();
 }
 
@@ -991,6 +1058,9 @@ function updateHud(){
     : "нет";
   $("hpins").style.color = pinnedCats.size ? "var(--accent)" : "";
 
+  const unk = $("l-unknownts");
+  if(unk) unk.textContent = markers.length ? String(countUnknown()) : "—";
+
   const pFresh = isFresh(playerTs);
   let ptxt, pcol;
   if(!player){ ptxt = "нет"; pcol = ""; }
@@ -1020,7 +1090,7 @@ let playerBusy = false, markersBusy = false;
 
 // Один предикат для всех слоёв. Выключенная категория гаснет везде: статика,
 // обзорный битмап, пины, трейсеры, живые маркеры и панель «рядом».
-function catOn(cat){ return GSLogic.catShown(filtCats, cat); }
+function catOn(cat){ return GSLogic.catShown(filtCats, cat, showUnknown); }
 
 async function loadMarkers(){
   if(markersBusy) return;              // запрос в полёте — второй не нужен
@@ -1255,6 +1325,23 @@ function renderNear(){
   $("nearnote").textContent = playerWorld
     ? `радиус ${nearRadius} м · в мире ${nSeen} · исчезло ${nGone} · собрано всего ${collected.size}${flt}`
     : "нет позиции игрока — бэкенд не отдаёт player.json";
+}
+
+// «Неизвестные объекты» — живые сущности, которым не нашлось wiki-точки.
+// Массовое отключение категорий гасит и их, иначе «отключить все» врёт.
+function setShowUnknown(on){
+  showUnknown = !!on;
+  const box = $("l-showunknown");
+  if(box) box.checked = showUnknown;
+  requestDraw();
+}
+
+function countUnknown(){
+  let n = 0;
+  for(const m of markers){
+    if(m.pointId != null || m.cat == null) n++;
+  }
+  return n;
 }
 
 function toggleNear(){
@@ -1568,11 +1655,13 @@ function readCats(){
 
 $("l-allcats-on").onclick = ()=>{
   filtCats = null;
+  setShowUnknown(true);
   buildCatList($("l-catsearch").value||"");
   syncCategoryControls(); draw();
 };
 $("l-allcats-off").onclick = ()=>{
   filtCats = new Set();
+  setShowUnknown(false);
   buildCatList($("l-catsearch").value||"");
   syncCategoryControls(); draw();
 };
@@ -1652,6 +1741,7 @@ function toggleLayers(){
 $("layerbtn").onclick = toggleLayers;
 $("l-showstatic").onchange = e=>{ showStatic = e.target.checked; draw(); };
 $("l-showlive").onchange   = e=>{ showLive = e.target.checked; draw(); };
+$("l-showunknown").onchange = e=>{ setShowUnknown(e.target.checked); };
 $("l-showplayer").onchange = e=>{ showPlayer = e.target.checked; draw(); };
 $("l-showcollected").onchange = e=>{ showCollected = e.target.checked; draw(); };
 $("l-radius").onchange = e=>{
@@ -1662,6 +1752,7 @@ $("l-clear").onclick = ()=>{
   $("l-area").querySelectorAll("input").forEach(e=>e.checked=true);
   $("l-zlvl").querySelectorAll("input").forEach(e=>e.checked=true);
   filtCats = null;
+  setShowUnknown(true);
   buildCatList($("l-catsearch").value||"");
   syncCategoryControls();
   readFilters();
@@ -1961,6 +2052,7 @@ async function loadTileIndex(){
     tileIdx = idx;
     TILE = idx.tile || 512;
     tileLevels = idx.levels.slice().sort((a,b)=>a.scale-b.scale);
+    tileScales = tileLevels.map(l => l.scale);
     IW = idx.base.w; IH = idx.base.h;
     lowresScale = idx.lowres ? (idx.lowres.w / idx.base.w) : 0;
   }catch(e){ tileIdx = null; }
