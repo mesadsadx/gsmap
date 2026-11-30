@@ -85,8 +85,8 @@ ok(L.canAutoCollect(rec, 3.0, "Chests") === false, "gone, но пропуско�
 for (let i = 0; i < cfg.autoTicks; i++) rec = L.observe(rec, false);
 ok(L.canAutoCollect(rec, 3.0, "Chests") === true, "видели + исчез + вплотную -> собрано");
  ok(L.canAutoCollect(rec, 9.0, "Chests") === false, "далеко — ресурс не отмечаем");
-ok(L.canAutoCollect(rec, 31.0, "Enemies") === true, "побеждённый враг отмечается в радиусе боя");
-ok(L.canAutoCollect(rec, 33.0, "Enemies") === false, "враг далеко — исчезновение не считаем победой");
+ok(L.canAutoCollect(rec, 23.0, "Enemies") === true, "побеждённый враг отмечается в радиусе боя");
+ok(L.canAutoCollect(rec, 25.0, "Enemies") === false, "враг далеко — исчезновение не считаем победой");
 ok(L.canAutoCollect(rec, 3.0, "Waypoints") === false, "телепорт автоотметкой не трогаем");
 ok(L.canAutoCollect(L.newRecord(), 1.0, "Chests") === false, "никогда не видели — не отмечаем");
 const visitChest = Object.assign(L.newRecord(), { visitMiss: L.CFG.chestVisitTicks });
@@ -101,6 +101,18 @@ let never = L.newRecord();
 for (let i = 0; i < 100; i++) never = L.observe(never, false);
 eq(never.s, "unknown", "непогруженная сущность остаётся unknown");
 ok(L.canAutoCollect(never, 0.5, "Chests") === false, "unknown не отмечается");
+
+// ---------- глобальный фильтр категорий ----------
+// Семантика: null — включено всё; пустое множество — не видно ничего;
+// неизвестная категория (живая сущность без wiki-точки) не прячется.
+ok(L.catShown(null, 5) === true, "фильтр не задан — всё видно");
+const someCats = new Set([5, 7]);
+ok(L.catShown(someCats, 5) === true, "включённая категория видна");
+ok(L.catShown(someCats, 9) === false, "выключенная категория не видна");
+ok(L.catShown(new Set(), 5) === false, "пустой фильтр — ничего не видно");
+ok(L.catShown(someCats, null) === true, "неизвестная категория не прячется");
+ok(L.catShown(new Set(), null) === true, "и при пустом фильтре тоже");
+ok(L.catShown(someCats, 0) === false, "нулевая категория фильтруется как обычная");
 
 // ---------- подписи ----------
 eq(L.statusLabel(L.newRecord(), false).key, "unseen", "не видели");

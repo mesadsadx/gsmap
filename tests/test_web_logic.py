@@ -10,6 +10,7 @@
    отсутствие пересборки панели «рядом» через innerHTML.
 """
 import pathlib
+import re
 import shutil
 import subprocess
 import unittest
@@ -36,7 +37,9 @@ class IndexHtmlTest(unittest.TestCase):
         cls.html = (WEB / "index.html").read_text(encoding="utf-8")
 
     def test_poll_is_fast(self):
-        self.assertIn("const POLL_MS = 200;", self.html)
+        m = re.search(r"const POLL_MS = (\d+);", self.html)
+        self.assertIsNotNone(m, "POLL_MS не найден")
+        self.assertLessEqual(int(m.group(1)), 200, "опрос должен быть не реже 5 Гц")
 
     def test_no_overlapping_requests(self):
         self.assertIn("let playerBusy = false, markersBusy = false;", self.html)
@@ -74,9 +77,45 @@ class IndexHtmlTest(unittest.TestCase):
         # второй копии пересчёта курса быть не должно
         self.assertNotIn("Math.sin(a)", self.html)
 
-    def test_auto_mark_needs_observation(self):
-        self.assertIn("GSLogic.canAutoCollect(c.rec, c.d, groupOf(c.p.cat))",
+    def test_global_category_filter(self):
+        """Фильтр категорий применяется ко всем слоям, а не только к статике."""
+        self.assertIn("function catOn(cat){ return GSLogic.catShown(filtCats, cat); }",
                       self.html)
+        # статика и обзорный битмап
+        self.assertIn("if(!catOn(p.cat)) return;", self.html)
+        # каждый слой отдельно спрашивает catOn
+        for fn in ("function renderPins(){", "function computeTracers(){"):
+            body = self.html[self.html.index(fn):]
+            body = body[:body.index("\n}")]
+            self.assertIn("if(!catOn(p.cat)) continue;", body, fn)
+        # живые маркеры
+        self.assertIn("if(!catOn(m.cat)) continue;", self.html)
+        self.assertIn("m.cat = best.cat;", self.html)
+        self.assertIn("m.pointId = null; m.icon = null; m.cat = null;", self.html)
+        # панель «рядом»
+        self.assertIn("if(!catOn(p.cat)) continue;", self.html)
+        # кеш слоя пинов зависит от фильтра
+        pins_key = self.html[self.html.index("function pinsKeyNow(){"):]
+        pins_key = pins_key[:pins_key.index("\n}")]
+        self.assertIn("filtCats", pins_key)
+
+    def test_map_tile_pyramid(self):
+        """Карта рисуется пирамидой тайлов, а не растяжением одного файла."""
+        self.assertIn("const TILE_INDEX = \"tiles/index.json\";", self.html)
+        self.assertIn("function tileLevelFor(s){", self.html)
+        self.assertIn("function drawTiles(){", self.html)
+        self.assertIn("function drawMapBackground(){", self.html)
+        # размеры карты берутся из index.json, а не из 25%-фона
+        self.assertIn("IW = idx.base.w; IH = idx.base.h;", self.html)
+        self.assertIn("if(!tileIdx){ IW = img.naturalWidth; IH = img.naturalHeight; }",
+                      self.html)
+        # прямого растяжения всего файла в draw() больше нет
+        draw = self.html[self.html.index("function draw(){"):]
+        draw = draw[:draw.index("function ageStr(ts){")]
+        self.assertNotIn("ctx.drawImage(img, view.ox", draw)
+
+    def test_auto_mark_needs_observation(self):
+        self.assertIn("GSLogic.canAutoCollect(c.rec, c.d, group)", self.html)
         # старый счётчик «нет подряд» без памяти наблюдений — удалён
         self.assertNotIn("nearStrikes", self.html)
 

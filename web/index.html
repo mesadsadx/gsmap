@@ -93,6 +93,11 @@
   .np .st.yes{color:#6ee787}
   .np .st.no{color:#7f8b99}
   .np .st.gone{color:#ffb020}
+  .grphead{display:flex;align-items:center;gap:6px}
+  .grphead .cnt{flex:1;text-align:right}
+  .grphead .solo{font:inherit;font-size:10px;padding:1px 6px;border-radius:5px;
+    border:1px solid var(--line);background:transparent;color:var(--dim);cursor:pointer}
+  .grphead .solo:hover{color:var(--accent);border-color:var(--accent)}
   .np .st.done{color:#7f8b99;text-decoration:line-through}
   .np .mk{background:none;border:1px solid var(--line);border-radius:5px;padding:0 5px;
     color:var(--dim);font-size:10px;cursor:pointer;line-height:16px}
@@ -167,7 +172,7 @@
   </div>
   <div class="grp"><b>высота (z_level)</b><div id="l-zlvl"></div></div>
   <div class="grp"><b>регион (area_id)</b><div id="l-area"></div></div>
-  <div class="grp"><b>категории</b>
+  <div class="grp"><b>категории — фильтр на все слои</b>
     <div class="catbulk">
       <button type="button" id="l-allcats-on">включить все</button>
       <button type="button" id="l-allcats-off">отключить все</button>
@@ -210,7 +215,12 @@
 <script src="logic.js"></script>
 <script>
 "use strict";
-const MAP_SRC = "maps/teyvat_7.2.webp";
+const MAP_SRC = "maps/teyvat_7.2.webp";      // запасной путь: без пирамиды тайлов
+const TILE_INDEX = "tiles/index.json";      // собирается web/maketiles.py
+const TILE_MIN_S = 0.5;                     // ниже — один файл 25%, выше — тайлы
+const TILE_CONCURRENCY = 8;                 // одновременных загрузок
+const TILE_CACHE_MAX = 160;                 // 512² RGBA ≈ 1 МБ на тайл
+const TILE_OVERDRAW = 0.7;                  // перекрытие, чтобы не было швов
 const POLL_MS = 100;               // 10 Гц: чаще обновляем позицию и живые сущности
 
 const cv = document.getElementById("cv");
@@ -218,6 +228,15 @@ const ctx = cv.getContext("2d");
 const $ = id => document.getElementById(id);
 
 let img = null, IW = 0, IH = 0;
+let tileIdx = null;                         // {tile, levels[], base{w,h}, lowres}
+let tileLevels = [];                        // по возрастанию scale
+let TILE = 512;
+let tilesShown = 0;
+let lowresScale = 0;                        // 25%-фон уже есть как один файл
+const tileCache = new Map();                // "scale/x_y" -> HTMLImageElement
+const tilePending = new Set();
+const tileQueue = [];
+let tileActive = 0;
 let view = { s: 0.1, ox: 0, oy: 0 };
 let followPlayer = false;
 let dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
@@ -508,7 +527,7 @@ function renderStatic(){
     if(pinnedCats.size && pinnedCats.has(p.cat)) return;   // пины рисует свой слой
     if(filtAreas && !filtAreas.has(p.area)) return;
     if(filtZlvl && !filtZlvl.has(p.zlvl)) return;
-    if(filtCats && !filtCats.has(p.cat)) return;
+    if(!catOn(p.cat)) return;
     const done = p.id != null && collected.has(p.id);
     if(done && !showCollected) return;
     const q = worldToPixel(p.wx, p.wz);
@@ -569,7 +588,7 @@ function renderOverview(){
     if(pinnedCats.size && pinnedCats.has(p.cat)) continue;   // их рисует слой пинов
     if(filtAreas && !filtAreas.has(p.area)) continue;
     if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
-    if(filtCats && !filtCats.has(p.cat)) continue;
+    if(!catOn(p.cat)) continue;
     const done = p.id != null && collected.has(p.id);
     if(done && !showCollected) continue;
     const q = worldToPixel(p.wx, p.wz);
@@ -596,6 +615,7 @@ function pinsKeyNow(){
     t.a, t.b, t.c, t.d, t.e, t.f,
     filtAreas ? [...filtAreas].join(",") : "*",
     filtZlvl  ? [...filtZlvl].join(",")  : "*",
+    filtCats  ? [...filtCats].join(",")  : "*",
   ].join("|");
 }
 
@@ -626,6 +646,7 @@ function renderPins(){
   for(const p of orderedPts){
     if(filtAreas && !filtAreas.has(p.area)) continue;
     if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+    if(!catOn(p.cat)) continue;
     const done = p.id != null && collected.has(p.id);
     if(done && !showCollected) continue;
     const q = worldToPixel(p.wx, p.wz);
@@ -669,6 +690,7 @@ function computeTracers(){
     if(p.id != null && collected.has(p.id)) continue;
     if(filtAreas && !filtAreas.has(p.area)) continue;
     if(filtZlvl && !filtZlvl.has(p.zlvl)) continue;
+    if(!catOn(p.cat)) continue;
     const dx = p.wx - playerWorld.wx, dz = p.wz - playerWorld.wz;
     const d2 = dx * dx + dz * dz;
     if(best.length < tracerMax){
@@ -760,14 +782,105 @@ function drawTracers(){
   }
 }
 
+// Уровень пирамиды: кратчайший, у которого в одном пикселе уровня не меньше
+// пикселя устройства. Тогда браузер не растягивает текстуру и карта резкая.
+function tileLevelFor(s){
+  if(!tileLevels.length) return null;
+  const need = s * dpr;
+  for(const l of tileLevels) if(l.scale >= need) return l;
+  return tileLevels[tileLevels.length - 1];   // сильнее 200% — берём максимум
+}
+
+function tileScaleDir(scale){ return scale.toFixed(2); }
+
+function tileImage(l, tx, ty){
+  if(tx < 0 || ty < 0 || tx >= l.nx || ty >= l.ny) return null;
+  const key = tileScaleDir(l.scale) + "/" + tx + "_" + ty;
+  const hit = tileCache.get(key);
+  if(hit) return (hit.complete && hit.naturalWidth) ? hit : null;
+  if(!tilePending.has(key)){
+    tilePending.add(key);
+    tileQueue.push({ key, l, tx, ty });
+    pumpTiles();
+  }
+  return null;
+}
+
+function pumpTiles(){
+  while(tileActive < TILE_CONCURRENCY && tileQueue.length){
+    const job = tileQueue.shift();
+    const im = new Image();
+    im.decoding = "async";
+    tileActive++;
+    im.onload = ()=>{
+      tileActive--;
+      tilePending.delete(job.key);
+      tileCache.set(job.key, im);
+      if(tileCache.size > TILE_CACHE_MAX){
+        for(const k of tileCache.keys()){
+          if(k === job.key) continue;
+          tileCache.delete(k);           // первый вставленный — самый давний
+          break;
+        }
+      }
+      requestDraw();
+      pumpTiles();
+    };
+    im.onerror = ()=>{ tileActive--; tilePending.delete(job.key); pumpTiles(); };
+    im.src = `tiles/${tileScaleDir(job.l.scale)}/${job.tx}_${job.ty}.webp`;
+  }
+}
+
+// Рисует видимые тайлы текущего уровня. Недостающие ещё грузятся — под ними
+// уже лежит фон 25%, поэтому экран не мигает чёрным.
+function drawTiles(){
+  const l = tileLevelFor(view.s);
+  if(!l) return;
+  const k = l.scale, t = TILE;
+  const bx0 = Math.max(0, -view.ox / view.s);
+  const by0 = Math.max(0, -view.oy / view.s);
+  const bx1 = Math.min(IW, (innerWidth - view.ox) / view.s);
+  const by1 = Math.min(IH, (innerHeight - view.oy) / view.s);
+  if(!(bx1 > bx0) || !(by1 > by0)){ tilesShown = 0; return; }
+
+  const tx0 = Math.max(0, Math.floor(bx0 * k / t));
+  const tx1 = Math.min(l.nx - 1, Math.floor((bx1 * k - 1e-6) / t));
+  const ty0 = Math.max(0, Math.floor(by0 * k / t));
+  const ty1 = Math.min(l.ny - 1, Math.floor((by1 * k - 1e-6) / t));
+  const w = (t / k) * view.s;
+  let n = 0;
+  for(let ty = ty0; ty <= ty1; ty++){
+    for(let tx = tx0; tx <= tx1; tx++){
+      const im = tileImage(l, tx, ty);
+      if(!im) continue;
+      const sp = imgToScreen(tx * t / k, ty * t / k);
+      ctx.drawImage(im, sp.x, sp.y, w + TILE_OVERDRAW, w + TILE_OVERDRAW);
+      n++;
+    }
+  }
+  tilesShown = n;
+}
+
+function drawMapBackground(){
+  if(!img) return;
+  // Фон 25% дешёвый, но растягивать его на 300+% — это 90k×78k пикселей;
+  // на глубоком зуме тайлы закрывают экран сами.
+  if(!tileIdx || view.s < 3){
+    ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
+  }
+  if(!tileIdx || view.s < TILE_MIN_S) return;
+  const l = tileLevelFor(view.s);
+  // фон и тайлы одного уровня — это одни и те же пиксели, второй раз не надо
+  if(l && lowresScale && Math.abs(l.scale - lowresScale) < 1e-6) return;
+  drawTiles();
+}
+
 function draw(){
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,innerWidth,innerHeight);
-  if(img){
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, view.ox, view.oy, IW*view.s, IH*view.s);
-  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  drawMapBackground();
   // статика: при сильном отдалении — один блит обзорного битмапа,
   // иначе — кешированный слой экрана, перерисовывается только при смене вида
   if(showStatic && transform && points.length){
@@ -810,6 +923,7 @@ function draw(){
   if(showLive) for(const m of markers){
     // собранная точка гасит и свой живой маркер: объекта там уже нет
     if(m.pointId != null && collected.has(m.pointId)) continue;
+    if(!catOn(m.cat)) continue;                 // категория выключена в фильтре
     const sp = imgToScreen(m.px, m.py);
     if(sp.x < -50 || sp.y < -50 || sp.x > innerWidth+50 || sp.y > innerHeight+50) continue;
     ctx.globalAlpha = mFresh ? 1 : 0.4;
@@ -904,6 +1018,10 @@ function updateHud(){
 // ---- data ----
 let playerBusy = false, markersBusy = false;
 
+// Один предикат для всех слоёв. Выключенная категория гаснет везде: статика,
+// обзорный битмап, пины, трейсеры, живые маркеры и панель «рядом».
+function catOn(cat){ return GSLogic.catShown(filtCats, cat); }
+
 async function loadMarkers(){
   if(markersBusy) return;              // запрос в полёте — второй не нужен
   markersBusy = true;
@@ -933,7 +1051,7 @@ async function loadMarkers(){
 // гасила свой маркер, и чтобы маркер брал иконку категории.
 function linkMarkers(){
   for(const m of markers){
-    m.pointId = null; m.icon = null;
+    m.pointId = null; m.icon = null; m.cat = null;
     if(!grid.size || typeof m.wx !== "number" || typeof m.wz !== "number") continue;
     const cx = Math.floor(m.wx / GRID_CELL), cz = Math.floor(m.wz / GRID_CELL);
     let best = null, bd = 12 * 12;
@@ -952,7 +1070,7 @@ function linkMarkers(){
         }
       }
     }
-    if(best){ m.pointId = best.id; m.icon = best.cat; }
+    if(best){ m.pointId = best.id; m.icon = best.cat; m.cat = best.cat; }
   }
 }
 
@@ -1003,6 +1121,7 @@ function updateNear(){
       const cell = grid.get(gkey(cx, cz));
       if(!cell) continue;
       for(const p of cell){
+        if(!catOn(p.cat)) continue;        // выключенные категории не мешают и не отмечаются
         const dx = p.wx - pw.wx, dz = p.wz - pw.wz;
         const d2 = dx*dx + dz*dz;
         if(d2 <= R2) cand.push({ p, d: Math.sqrt(d2), present: false, rec: null });
@@ -1132,8 +1251,9 @@ function renderNear(){
 
   const empty = $("nearempty");
   if(empty) empty.style.display = nearList.length ? "none" : "";
+  const flt = filtCats ? ` · фильтр ${filtCats.size} кат.` : "";
   $("nearnote").textContent = playerWorld
-    ? `радиус ${nearRadius} м · в мире ${nSeen} · исчезло ${nGone} · собрано всего ${collected.size}`
+    ? `радиус ${nearRadius} м · в мире ${nSeen} · исчезло ${nGone} · собрано всего ${collected.size}${flt}`
     : "нет позиции игрока — бэкенд не отдаёт player.json";
 }
 
@@ -1382,7 +1502,7 @@ function buildCatList(search){
     const selected = ids.filter(id=>!filtCats || filtCats.has(id)).length;
     const groupOn = selected === ids.length;
     const groupMixed = selected > 0 && !groupOn;
-    html.push(`<div class="grp"><div class="grphead"><label><input type="checkbox" data-group="${g}" data-group-cats="${ids.join(",")}" ${groupOn?"checked":""}> ${gname(g)}</label><span class="cnt">${selected}/${ids.length} · ${total} точек</span></div>`);
+    html.push(`<div class="grp"><div class="grphead"><label><input type="checkbox" data-group="${g}" data-group-cats="${ids.join(",")}" ${groupOn?"checked":""}> ${gname(g)}</label><span class="cnt">${selected}/${ids.length} · ${total} точек</span><button class="solo" data-solo="${ids.join(",")}" title="оставить только эту группу">только</button></div>`);
     for(const [id,c] of list.slice(0, 200)){
       const on = filtCats ? filtCats.has(id) : true;
       const pin = pinnedCats.has(id);
@@ -1405,6 +1525,17 @@ function buildCatList(search){
       if(filtCats.size === counts.size) filtCats = null;
       buildCatList($("l-catsearch").value||"");
       draw();
+    };
+  });
+  $("l-catlist").querySelectorAll('button[data-solo]').forEach(el=>{
+    el.onclick = ()=>{
+      const ids = el.dataset.solo.split(",").filter(Boolean).map(Number);
+      const all = new Set(points.map(p=>p.cat));
+      filtCats = new Set(ids);
+      if(filtCats.size === all.size) filtCats = null;
+      buildCatList($("l-catsearch").value||"");
+      syncCategoryControls();
+      requestDraw();
     };
   });
   $("l-catlist").querySelectorAll('input[data-cat]').forEach(el=>el.onchange=readCats);
@@ -1819,10 +1950,30 @@ $("diagbtn").onclick = toggleDiag;
 $("diagcopy").onclick = ()=>{ const s = diagText(); console.log(s); $("diagcopy").textContent="в консоли"; setTimeout(()=>$("diagcopy").textContent="копир в консоль",1000); };
 
 // ---- boot ----
-function boot(){
+// Сначала пирамида: из index.json берётся настоящий размер карты и список
+// уровней, поэтому основа координат — 11264×9728, а не 25%-фон.
+async function loadTileIndex(){
+  try{
+    const r = await fetch(TILE_INDEX, {cache:"no-store"});
+    if(!r.ok) return;
+    const idx = await r.json();
+    if(!idx || !idx.base || !Array.isArray(idx.levels) || !idx.levels.length) return;
+    tileIdx = idx;
+    TILE = idx.tile || 512;
+    tileLevels = idx.levels.slice().sort((a,b)=>a.scale-b.scale);
+    IW = idx.base.w; IH = idx.base.h;
+    lowresScale = idx.lowres ? (idx.lowres.w / idx.base.w) : 0;
+  }catch(e){ tileIdx = null; }
+}
+
+async function boot(){
+  await loadTileIndex();
+  const src = (tileIdx && tileIdx.lowres)
+    ? "maps/" + tileIdx.lowres.file
+    : MAP_SRC;
   img = new Image();
   img.onload = ()=>{
-    IW = img.naturalWidth; IH = img.naturalHeight;
+    if(!tileIdx){ IW = img.naturalWidth; IH = img.naturalHeight; }
     fit();
     const l = $("load"); l.style.opacity = 0; setTimeout(()=>l.remove(), 450);
     loadPins();
@@ -1844,8 +1995,8 @@ function boot(){
     setInterval(pollPlayer, POLL_MS);
     setInterval(loadMarkers, POLL_MS);   // сущности тоже живые и всегда по текущему transform
   };
-  img.onerror = ()=>{ $("load").textContent = "не загрузилась карта: "+MAP_SRC; };
-  img.src = MAP_SRC;
+  img.onerror = ()=>{ $("load").textContent = "не загрузилась карта: " + src; };
+  img.src = src;
 }
 
 // hooks for future backend / console calibration

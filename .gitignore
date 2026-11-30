@@ -11,6 +11,7 @@ web/points.json
 web/groups.json
 web/icons/
 web/maps/*.webp
+web/tiles/
 
 # probe output (gsmap-live.py --vectors, one-off RE runs)
 vectors.log

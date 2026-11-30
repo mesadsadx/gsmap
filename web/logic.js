@@ -57,6 +57,19 @@
     return { s: "unknown", seen: false, hit: 0, miss: 0, wy: null, t: 0 };
   }
 
+  // Глобальный фильтр категорий. Один предикат на все слои: статика, обзорный
+  // битмап, пины, трейсеры, живые маркеры и панель «рядом». Раньше фильтр
+  // доходил только до статики, поэтому выключенные «цветы» продолжали гореть
+  // живыми маркерами у игрока.
+  //   filt === null  -> включено всё
+  //   cat == null    -> категория неизвестна (живая сущность без wiki-точки),
+  //                     фильтру не подчиняется: прятать нечего.
+  function catShown(filt, cat) {
+    if (!filt) return true;
+    if (cat == null) return true;
+    return filt.has(cat);
+  }
+
   function expectedTypes(group) {
     return Object.prototype.hasOwnProperty.call(GROUP_TYPES, group)
       ? GROUP_TYPES[group]
@@ -177,6 +190,7 @@
     GROUP_TYPES: GROUP_TYPES,
     AUTO_GROUPS: AUTO_GROUPS,
     newRecord: newRecord,
+    catShown: catShown,
     expectedTypes: expectedTypes,
     isAutoGroup: isAutoGroup,
     findMatch: findMatch,
