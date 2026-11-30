@@ -161,7 +161,8 @@ async function poll(){
       fetch("player.json",{cache:"no-store"}).then(r=>r.json()),
       fetch("markers.json",{cache:"no-store"}).then(r=>r.json()),
     ]);
-    if(typeof pr.wx === "number"){
+    if(pr.status === "ok" && typeof pr.wx === "number" &&
+       typeof pr.ts === "number" && Date.now() - pr.ts < 2000){
       player = {wx:pr.wx, wz:pr.wz, yaw:pr.yaw};
       $("status").style.display="none";
     } else {
@@ -169,8 +170,11 @@ async function poll(){
       $("status").style.display="flex";
       $("status").textContent = "нет данных мира (игра/бэкенд)";
     }
-    if(Array.isArray(mr.markers)){ markers = mr.markers; ts = mr.ts || Date.now(); }
+    if(Array.isArray(mr.markers) && typeof mr.ts === "number" && Date.now() - mr.ts < 2000){
+      markers = mr.markers; ts = mr.ts;
+    } else { markers = []; ts = 0; }
   }catch(e){
+    player = null; markers = []; ts = 0;
     $("status").style.display="flex";
     $("status").textContent = "нет связи с player.json / markers.json";
   }

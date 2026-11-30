@@ -239,7 +239,9 @@ def make_handler(state, web_dir):
             if web_dir:
                 rel = path.lstrip('/') or 'index.html'
                 fp = os.path.normpath(os.path.join(web_dir, rel))
-                if fp.startswith(os.path.abspath(web_dir)) and os.path.isfile(fp):
+                root = os.path.realpath(web_dir)
+                fp = os.path.realpath(fp)
+                if os.path.commonpath((root, fp)) == root and os.path.isfile(fp):
                     ctype = 'text/html' if fp.endswith('.html') else 'application/octet-stream'
                     return self._send(200, open(fp, 'rb').read(), ctype)
             return self._send(404, b'{"error":"not found"}')

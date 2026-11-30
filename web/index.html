@@ -416,9 +416,11 @@ function buildCatList(search){
     cats = cats.filter(([id])=> (labelNames[id]||("#"+id)).toLowerCase().includes(q));
   }
   cats = cats.slice(0, 80);
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, ch =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
   $("l-catlist").innerHTML = cats.map(([id,c])=>{
     const on = filtCats ? filtCats.has(id) : true;
-    return `<label><input type="checkbox" data-cat="${id}" ${on?"checked":""}> ${labelNames[id]||("#"+id)} <span class="cnt">${c}</span></label>`;
+    return `<label><input type="checkbox" data-cat="${escapeHtml(id)}" ${on?"checked":""}> ${escapeHtml(labelNames[id]||("#"+id))} <span class="cnt">${c}</span></label>`;
   }).join("");
   $("l-catlist").querySelectorAll("input").forEach(el=>el.onchange=readCats);
 }
@@ -491,10 +493,18 @@ async function pollPlayer(){
         if(typeof p.px === "number"){ px=p.px; py=p.py; }
         else if(transform){ const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; } }
         if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; }
+      } else {
+        player = null;
+        playerWorld = null;
       }
     }
   }catch(e){ fetched = false; }
-  if(!fetched) playerStatus = "offline";
+  if(!fetched){
+    playerStatus = "offline";
+    player = null;
+    playerWorld = null;
+    playerTs = 0;
+  }
   if($("diagpanel").classList.contains("on")) renderDiag();
   draw();
 }
