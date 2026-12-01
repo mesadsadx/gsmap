@@ -15,9 +15,10 @@ gsmap-live.py — read-only живой ридер мира Genshin 7.2.0.
     entity.configID  = +0x48C (uint)  (HIFGCDAPPNG getter 0x8DA5F60)
 
 Позиция игрока (подтверждена на движении 2026-11-29, 57 ед. хода):
-    player-anchor    = u64(класс ALBPNDBDGPM) + 0x200   Vector3, мировая точка персонажа
-    (дубль: класс KFINCLCDAJA + 0x2A0 — то же значение бит-в-бит)
-    camera           = ALBPNDBDGPM + 0x20C == LFEMMJADHPE + 0x2D4, на 4.75 ед. позади
+    player-anchor    = один из классов-близнецов (ALBPNDBDGPM / KFINCLCDAJA) + 0x200
+                       Vector3, мировая точка персонажа. Какой именно — решается на
+                       месте: второй в этом слоте пишет нули (в 7.2.0 это ALBPNDBDGPM).
+    camera           = тот же класс + 0x20C == LFEMMJADHPE + 0x2D4, на ~5 ед. позади
 
     mgr+0x78 (IEICPOPOLNE, cid=90000006) — НЕ игрок: парковочная заглушка
     в фиксированной точке. Из ридера убран совсем.
@@ -50,13 +51,21 @@ ENT_POS          = 0x354
 ENT_ROT          = 0x430
 ENT_CONFIGID     = 0x48C
 
-# Живой якорь персонажа. Проверено на движении: ушёл на 57.1 ед. вместе с игроком,
-# тогда как mgr+0x78 стоял. Камера (ALBPNDBDGPM+0x20C) идёт параллельно, на 4.75 позади.
-ANCHOR_MGR       = "ALBPNDBDGPM"
+# Живой якорь персонажа. Слоты +0x200/+0x20C держит один из двух классов-близнецов,
+# и после патча движка они меняются местами: до 7.2.0 позицию отдавал ALBPNDBDGPM,
+# в 7.2.0 — KFINCLCDAJA, а ALBPNDBDGPM пишет нули. Поэтому класс не зашит: читаем
+# оба и берём тот, у которого валидная мировая точка и живая камера.
+ANCHOR_CLASSES   = ("ALBPNDBDGPM", "KFINCLCDAJA")
 ANCHOR_OFF       = 0x200
 ANCHOR_CAM       = 0x20C
-TWIN_MGR         = "KFINCLCDAJA"
-TWIN_OFF         = 0x2A0
+CAM_MGR          = MGR_NAME      # второй, независимый источник камеры
+CAM_OFF          = 0x2D4
+CAM_IDEAL        = 4.75          # типичный вынос камеры от персонажа, ед.
+CAM_MIN          = 0.5           # ближе — фокус сел на персонажа, угол мусорный
+CAM_MAX          = 60.0
+WORLD_MAX_XZ     = 40000.0       # Тейват ~ ±10к; дальше — это уже мусор в памяти
+WORLD_MAX_Y      = 10000.0
+HOLD_MAX_AGE_S   = 600.0         # дольше — точка с диска уже не «последняя живая»
 
 # Аватары на парковочной точке (cid 1xxxxxxx) висят в 1000 ед. от персонажа и дают
 # фантомные метки. Живые аватары всегда рядом — режем по дистанции.
@@ -219,32 +228,78 @@ def is_zero(v):
     return not v or (abs(v[0]) < 1e-3 and abs(v[1]) < 1e-3 and abs(v[2]) < 1e-3)
 
 
+def valid_world(p):
+    """Точка похожа на мировую, а не на мусор из нулей/денормалей."""
+    if not p:
+        return False
+    for v in p:
+        if v != v or math.isinf(v):
+            return False
+    if abs(p[0]) > WORLD_MAX_XZ or abs(p[2]) > WORLD_MAX_XZ:
+        return False
+    if abs(p[1]) > WORLD_MAX_Y:
+        return False
+    return not is_zero(p)
+
+
+def cam_dist(p, c):
+    if not valid_world(c):
+        return None
+    return math.sqrt((c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2 + (c[2] - p[2]) ** 2)
+
+
+def pick_anchor(m, by_name):
+    """Позиция и фокус камеры из первого класса, который их реально держит.
+
+    Кандидат принимается, только если точка валидна. Из нескольких — тот, у
+    которого камера на разумном выносе: у мёртвого класса в +0x20C лежит мусор.
+    Возвращает (pos, cam, klass); (None, None, None), если живого якоря нет.
+    """
+    best = None          # (score, p, c, cls) — камера в допуске
+    blind = None         # точка без внятной камеры
+    for cls in ANCHOR_CLASSES:
+        g = by_name.get(cls)
+        if not g:
+            continue
+        p = m.f3(g + ANCHOR_OFF)
+        if not valid_world(p):
+            continue
+        c = m.f3(g + ANCHOR_CAM)
+        d = cam_dist(p, c)
+        if d is not None and CAM_MIN <= d <= CAM_MAX:
+            score = abs(d - CAM_IDEAL)
+            if best is None or score < best[0]:
+                best = (score, p, c, cls)
+        elif blind is None:
+            blind = (p, c, cls)
+
+    if best:
+        return best[1], best[2], best[3]
+    if blind:
+        p, c, cls = blind
+        ent = by_name.get(CAM_MGR)          # камера есть и у entity-менеджера
+        if ent:
+            alt = m.f3(ent + CAM_OFF)
+            if cam_dist(p, alt) is not None:
+                c = alt
+        return p, c, cls
+    return None, None, None
+
+
 def read_world(m):
     arena = m.u64(m.base + ARENA_SLOT)
     if not arena:
         return None
     mgrs = m.list_of(m.u64(arena + OFF_INLEVEL))
-    ent_mgr = anchor_mgr = twin_mgr = None
+    by_name = {}
     for g in mgrs:
-        n = m.klass_name(g)
-        if n == MGR_NAME:
-            ent_mgr = g
-        elif n == ANCHOR_MGR:
-            anchor_mgr = g
-        elif n == TWIN_MGR:
-            twin_mgr = g
+        by_name.setdefault(m.klass_name(g), g)   # первый и единственный на класс
+    ent_mgr = by_name.get(MGR_NAME)
     if not ent_mgr:
         return None
 
-    p = cam = None
+    p, cam, anchor_cls = pick_anchor(m, by_name)
     source = None
-    if anchor_mgr:
-        p = m.f3(anchor_mgr + ANCHOR_OFF)
-        cam = m.f3(anchor_mgr + ANCHOR_CAM)
-    if is_zero(p) and twin_mgr:
-        p = m.f3(twin_mgr + TWIN_OFF)
-    if is_zero(p):
-        p = None
 
     if p:
         yaw = yaw_from_camera(p, cam)
@@ -321,6 +376,11 @@ def seed_hold():
     if d.get("status") != "ok" or d.get("wx") is None or d.get("wz") is None:
         return
     if d.get("source") not in ("anchor", "hold"):
+        return
+    ts = d.get("ts")
+    # Протухшую точку не подхватываем: ридер мог стоять сутками, и «последняя
+    # живая» утащила бы маркер туда, где персонаж был позавчера.
+    if isinstance(ts, (int, float)) and now_ms() - ts > HOLD_MAX_AGE_S * 1000.0:
         return
     _HOLD["pos"] = (float(d["wx"]), float(d.get("wy") or 0.0), float(d["wz"]))
     if isinstance(d.get("yaw"), (int, float)):

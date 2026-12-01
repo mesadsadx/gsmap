@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """probe_yaw.py — живая проверка курса, только чтение.
 
-Сравнивает yaw из фокуса камеры (ALBPNDBDGPM+0x20C) с направлением реального
+Сравнивает yaw из фокуса камеры (класс якоря +0x20C) с направлением реального
 шага: персонаж бежит туда, куда смотрит камера, поэтому на каждом шаге разница
 должна быть около нуля. Если медиана около 180° — знак в yaw_from_camera
 перевёрнут.
@@ -34,10 +34,11 @@ def anchor_pair(m):
     arena = m.u64(m.base + live.ARENA_SLOT)
     if not arena:
         return None, None
+    by_name = {}
     for g in m.list_of(m.u64(arena + live.OFF_INLEVEL)):
-        if m.klass_name(g) == live.ANCHOR_MGR:
-            return m.f3(g + live.ANCHOR_OFF), m.f3(g + live.ANCHOR_CAM)
-    return None, None
+        by_name.setdefault(m.klass_name(g), g)
+    p, c, _cls = live.pick_anchor(m, by_name)
+    return p, c
 
 
 def main():
