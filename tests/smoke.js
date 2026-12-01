@@ -236,7 +236,10 @@ async function main() {
   // ---------- базовое ----------
   probe("draw()"); probe("updateNear()"); probe("renderNear()");
   check("logic.js загружен", probe("typeof GSLogic") === "object");
-  check("POLL_MS = 100", probe("POLL_MS") === 100, probe("POLL_MS"));
+  check("позиция опрашивается 30 Гц", probe("PLAYER_POLL_MS") <= 40, probe("PLAYER_POLL_MS"));
+  check("сущности реже позиции", probe("MARKERS_POLL_MS") > probe("PLAYER_POLL_MS"),
+        probe("MARKERS_POLL_MS") + "/" + probe("PLAYER_POLL_MS"));
+  check("сглаживание позиции есть", probe("typeof playerSmooth") === "function");
   check("пины построены", probe("pinnedPts.length") > 0, probe("pinnedPts.length"));
   check("трейсеры есть", probe("tracers.length") > 0, probe("tracers.length"));
   check("дуга/курс живы", probe("!!headingScreen({x:100,y:100})"));

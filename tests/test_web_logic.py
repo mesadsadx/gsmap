@@ -37,9 +37,37 @@ class IndexHtmlTest(unittest.TestCase):
         cls.html = (WEB / "index.html").read_text(encoding="utf-8")
 
     def test_poll_is_fast(self):
-        m = re.search(r"const POLL_MS = (\d+);", self.html)
-        self.assertIsNotNone(m, "POLL_MS не найден")
-        self.assertLessEqual(int(m.group(1)), 200, "опрос должен быть не реже 5 Гц")
+        """Позиция опрашивается под частоту монитора, сущности и «рядом» — реже."""
+        for name, limit in (("PLAYER_POLL_MS", 40), ("MARKERS_POLL_MS", 200),
+                            ("NEAR_MS", 250)):
+            m = re.search(r"const %s\s*= (\d+);" % name, self.html)
+            self.assertIsNotNone(m, name + " не найден")
+            self.assertLessEqual(int(m.group(1)), limit,
+                                 "%s должен быть не больше %d мс" % (name, limit))
+        # циклы самопланирующиеся: второй запрос уходит после ответа на первый
+        self.assertIn("function pollLoop(){", self.html)
+        self.assertIn("function markersLoop(){", self.html)
+        self.assertNotIn("setInterval(pollPlayer,", self.html)
+        self.assertNotIn("setInterval(loadMarkers,", self.html)
+        # тяжёлый пересчёт привязан к NEAR_MS, а не к каждому опросу позиции
+        body = self.html[self.html.index("async function pollPlayer(){"):]
+        body = body[:body.index("\n}")]
+        self.assertIn("now - lastNearAt >= NEAR_MS", body)
+        self.assertNotIn("updateNear();\n  computeTracers();\n  if($(\"diagpanel\")", body)
+
+    def test_player_smoothing(self):
+        """Между выборками позиция интерполируется, а не дёргается."""
+        self.assertIn("function playerSmooth(){", self.html)
+        # отрисовка игрока и трейсеров берёт сглаженную точку
+        draw = self.html[self.html.index("if(showPlayer && player){"):]
+        draw = draw[:draw.index("headingScreen(sp")]
+        self.assertIn("playerSmooth()", draw)
+        self.assertIn("playerSmooth()", self.html[self.html.index("function drawTracers(){"):])
+        # экстраполяции нет: t ограничен единицей
+        body = self.html[self.html.index("function playerSmooth(){"):]
+        body = body[:body.index("\n}")]
+        self.assertIn("Math.min(1,", body)
+        self.assertIn("> 120", body)   # телепорт не сглаживаем
 
     def test_no_overlapping_requests(self):
         self.assertIn("let playerBusy = false, markersBusy = false;", self.html)

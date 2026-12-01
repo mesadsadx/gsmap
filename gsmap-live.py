@@ -286,7 +286,7 @@ def pick_anchor(m, by_name):
     return None, None, None
 
 
-def read_world(m):
+def read_world(m, want_markers=True):
     arena = m.u64(m.base + ARENA_SLOT)
     if not arena:
         return None
@@ -332,6 +332,10 @@ def read_world(m):
             "yaw": round(yaw, 1) if yaw is not None else None,
             "source": source,
         }
+
+    # На 120 Гц ходить по списку сущностей незачем: маркеры меняются медленно.
+    if not want_markers:
+        return {"player": player, "markers": None}
 
     ents = m.list_of(m.u64(ent_mgr + OFF_ENTITIES))
     markers = []
@@ -417,8 +421,8 @@ def open_game(prefer=None):
     return None, None
 
 
-def tick(m):
-    w = read_world(m)
+def tick(m, want_markers=True):
+    w = read_world(m, want_markers)
     ts = now_ms()
     if not w:
         write_json("player.json", {"wx": None, "wz": None, "yaw": None, "ts": ts,
@@ -434,7 +438,8 @@ def tick(m):
         "status": "ok" if p else "no_player",
         "source": p["source"] if p else None,
     })
-    write_json("markers.json", {"ts": ts, "markers": w["markers"]})
+    if w["markers"] is not None:
+        write_json("markers.json", {"ts": ts, "markers": w["markers"]})
     return True
 
 
@@ -443,7 +448,11 @@ def main():
     ap.add_argument("--pid", type=int, help="PID игры; при потере процесса — авто-поиск")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--loop", action="store_true")
-    ap.add_argument("--interval", type=float, default=0.1, help="интервал опроса игры в секундах (по умолчанию 10 Гц)")
+    ap.add_argument("--interval", type=float, default=0.1,
+                    help="интервал опроса позиции в секундах (0.0083 = 120 Гц)")
+    ap.add_argument("--markers-every", type=int, default=0,
+                    help="писать markers.json каждый N-й тик (0 = в каждом; "
+                         "при 120 Гц ставьте 8…15)")
     a = ap.parse_args()
 
     m, pid = open_game(a.pid)
@@ -460,8 +469,15 @@ def main():
 
     if m:
         print(f"pid={pid} base=0x{m.base:x}")
-    print(f"loop every {a.interval:.2f}s -> {WEB}/player.json, markers.json")
+    every = max(1, a.markers_every or 1)
+    print(f"loop every {a.interval:.4f}s ({1.0 / max(a.interval, 1e-9):.0f} Гц) -> "
+          f"{WEB}/player.json"
+          + (f", markers.json каждый {every}-й тик" if every > 1 else ", markers.json"))
 
+    # Расписание по монотонному времени: sleep(interval) копил бы отставание,
+    # и на 120 Гц оно вылезает уже через секунду.
+    next_t = time.monotonic()
+    i = 0
     while True:
         if m is None:
             m, pid = open_game(None)
@@ -472,7 +488,8 @@ def main():
             print(f"pid={pid} base=0x{m.base:x}")
 
         try:
-            tick(m)
+            tick(m, want_markers=(i % every == 0))
+            i += 1
         except (FileNotFoundError, ProcessLookupError):
             print("процесс потерян, переоткрываю", file=sys.stderr)
             try:
@@ -494,7 +511,12 @@ def main():
             print("read error:", e, file=sys.stderr)
         except Exception as e:
             print("tick error:", e, file=sys.stderr)
-        time.sleep(a.interval)
+        next_t += a.interval
+        dt = next_t - time.monotonic()
+        if dt > 0:
+            time.sleep(dt)
+        elif dt < -0.5:                      # сильно отстали — не догоняем пачкой
+            next_t = time.monotonic()
 
 
 if __name__ == "__main__":

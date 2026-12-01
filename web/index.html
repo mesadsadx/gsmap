@@ -222,7 +222,14 @@ const TILE_MIN_S = 0.5;                     // ниже — один файл 25
 const TILE_CONCURRENCY = 8;                 // одновременных загрузок
 const TILE_CACHE_MAX = 160;                 // 512² RGBA ≈ 1 МБ на тайл
 const TILE_OVERDRAW = 0.7;                  // перекрытие, чтобы не было швов
-const POLL_MS = 100;               // 10 Гц: чаще обновляем позицию и живые сущности
+// Частота опроса. Позиция — отдельно от сущностей: player.json это 120 байт и
+// тянется почти на каждом кадре, markers.json это ~19 КБ и меняется медленно.
+// Позиция опрашивается 30 Гц, а между выборками интерполируется: на экране
+// маркер идёт ровно под частоту монитора (120 fps из 30 Гц данных). Гнать
+// сам опрос на 120 Гц незачем — это вчетверо больше запросов за ту же картинку.
+const PLAYER_POLL_MS  = 33;
+const MARKERS_POLL_MS = 66;        // ~15 Гц: сущности появляются/исчезают не чаще
+const NEAR_MS         = 100;       // 10 Гц: пересчёт «рядом», трейсеров, наблюдений
 
 const cv = document.getElementById("cv");
 const ctx = cv.getContext("2d");
@@ -313,10 +320,32 @@ function zoomAt(sx, sy, factor){
   draw();
 }
 
+// Позиция для отрисовки: между двумя последними выборками, шаг t = 0…1.
+// Телепорт (большой скачок в пикселях) не сглаживается — иначе маркер поедет
+// через полкарты. Курс склеивается по короткой дуге, чтобы 179° -> -179° не
+// крутило стрелку на 358°.
+function playerSmooth(){
+  if(!player) return null;
+  if(!playerPrev || !(playerAt > playerPrevAt)) return player;
+  const span = playerAt - playerPrevAt;
+  if(!(span > 0) || span > 500) return player;
+  const dx = player.px - playerPrev.px, dy = player.py - playerPrev.py;
+  if(Math.hypot(dx, dy) > 120) return player;          // телепорт/переход
+  const t = Math.max(0, Math.min(1, (performance.now() - playerAt) / span));
+  if(t >= 1) return player;
+  let yaw = player.yaw;
+  if(typeof player.yaw === "number" && typeof playerPrev.yaw === "number"){
+    const d = ((player.yaw - playerPrev.yaw + 540) % 360) - 180;
+    yaw = playerPrev.yaw + d * t;
+  }
+  return { px: playerPrev.px + dx * t, py: playerPrev.py + dy * t, yaw };
+}
+
 function centerOnPlayer(){
   if(!followPlayer || !player) return;
-  view.ox = innerWidth / 2 - player.px * view.s;
-  view.oy = innerHeight / 2 - player.py * view.s;
+  const pv = playerSmooth() || player;
+  view.ox = innerWidth / 2 - pv.px * view.s;
+  view.oy = innerHeight / 2 - pv.py * view.s;
 }
 
 function setFollowPlayer(on){
@@ -484,9 +513,11 @@ window.addEventListener("keydown", e=>{
 // Направление взгляда. yaw — угол в мире (atan2(dx, dz)). Переводим вектор
 // в пиксельное пространство через линейную часть аффина и нормируем: так стрелка
 // верна при любом повороте/масштабе карты, включая калиброванный вручную.
-function headingScreen(sp){
-  if(!playerWorld || typeof playerWorld.yaw !== "number" || !transform) return null;
-  const u = GSLogic.screenDir(playerWorld.yaw, transform);
+function headingScreen(sp, yaw){
+  const y = (typeof yaw === "number") ? yaw
+          : (playerWorld && typeof playerWorld.yaw === "number" ? playerWorld.yaw : null);
+  if(y === null || !transform) return null;
+  const u = GSLogic.screenDir(y, transform);
   if(!u) return null;
   const ux = u.x, uy = u.y;
   const R = 28, SPREAD = 0.42;                 // половина угла конуса, рад
@@ -726,7 +757,8 @@ function edgePoint(x0, y0, x1, y1, pad){
 function drawTracers(){
   if(!showTracers || !tracers.length || !player) return;
   if(!(isFresh(playerTs) && playerStatus === "ok")) return;
-  const sp0 = imgToScreen(player.px, player.py);
+  const pv0 = playerSmooth() || player;
+  const sp0 = imgToScreen(pv0.px, pv0.py);
   const pad = 30;
 
   for(const t of tracers){
@@ -1017,9 +1049,10 @@ function draw(){
   drawTracers();
   // player
   if(showPlayer && player){
-    const sp = imgToScreen(player.px, player.py);
+    const pv = playerSmooth() || player;
+    const sp = imgToScreen(pv.px, pv.py);
     const live = isFresh(playerTs) && playerStatus === "ok";
-    const hd = headingScreen(sp);
+    const hd = headingScreen(sp, pv.yaw);
     if(hd){
       ctx.globalAlpha = live ? 1 : 0.4;
       ctx.beginPath();
@@ -1087,10 +1120,32 @@ function updateHud(){
 
 // ---- data ----
 let playerBusy = false, markersBusy = false;
+let lastNearAt = 0;
+// Сглаживание позиции. Держим две последние выборки и на каждом кадре рисуем
+// точку между ними — с отставанием в один интервал опроса. Экстраполяции нет:
+// она красиво летит вперёд и врёт на остановках.
+let playerPrev = null, playerPrevAt = 0, playerAt = 0;
 
 // Один предикат для всех слоёв. Выключенная категория гаснет везде: статика,
 // обзорный битмап, пины, трейсеры, живые маркеры и панель «рядом».
 function catOn(cat){ return GSLogic.catShown(filtCats, cat, showUnknown); }
+
+// Самопланирующиеся циклы, а не setInterval: следующий запрос уходит только
+// после ответа на предыдущий. Иначе на 120 Гц очередь из подвисших fetch'ей
+// копится, и данные приходят пачкой с задержкой.
+async function pollLoop(){
+  const t0 = performance.now();
+  try{ await pollPlayer(); }catch(e){}
+  const spent = performance.now() - t0;
+  setTimeout(pollLoop, Math.max(0, PLAYER_POLL_MS - spent));
+}
+
+async function markersLoop(){
+  const t0 = performance.now();
+  try{ await loadMarkers(); }catch(e){}
+  const spent = performance.now() - t0;
+  setTimeout(markersLoop, Math.max(20, MARKERS_POLL_MS - spent));
+}
 
 async function loadMarkers(){
   if(markersBusy) return;              // запрос в полёте — второй не нужен
@@ -1828,16 +1883,31 @@ async function pollPlayer(){
         let px, py;
         if(typeof p.px === "number"){ px=p.px; py=p.py; }
         else if(transform){ const t = worldToPixel(p.wx, p.wz); if(t){ px=t.x; py=t.y; } }
-        if(typeof px === "number"){ player = { px, py, yaw:p.yaw }; centerOnPlayer(); }
+        if(typeof px === "number"){
+          const prev = player;
+          player = { px, py, yaw:p.yaw };
+          if(prev){
+            playerPrev = prev; playerPrevAt = playerAt;
+          } else {
+            playerPrev = null;
+          }
+          playerAt = performance.now();
+          centerOnPlayer();
+        }
       }
     }
   }catch(e){ fetched = false; }
   finally{ playerBusy = false; }
   if(!fetched) playerStatus = "offline";
-  // данные -> состояние; рисование отдельно, кадром
-  updateNear();
-  computeTracers();
-  if($("diagpanel").classList.contains("on")) renderDiag();
+  // Позицию рисуем на каждом опросе (это дёшево), а пересчёт точек, трейсеров
+  // и наблюдений — на 10 Гц: на 120 Гц они съели бы кадр целиком.
+  const now = Date.now();
+  if(now - lastNearAt >= NEAR_MS){
+    lastNearAt = now;
+    updateNear();
+    computeTracers();
+    if($("diagpanel").classList.contains("on")) renderDiag();
+  }
   requestDraw();
 }
 
@@ -2130,9 +2200,8 @@ async function boot(){
       loadMarkers();
       loadPoints();
     });
-    pollPlayer();
-    setInterval(pollPlayer, POLL_MS);
-    setInterval(loadMarkers, POLL_MS);   // сущности тоже живые и всегда по текущему transform
+    pollLoop();
+    markersLoop();
   };
   img.onerror = ()=>{ $("load").textContent = "не загрузилась карта: " + src; };
   img.src = src;
