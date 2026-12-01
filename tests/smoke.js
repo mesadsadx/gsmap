@@ -352,6 +352,67 @@ async function main() {
   check("категории при этом не фильтруются", so.catsNull, solo);
   check("обратно включается", so.c === true, solo);
 
+  // ---------- сундуки: доказанное присутствие и забран ----------
+  // Живой сундук опознаётся только объектом почти на точке, простоявшим два
+  // тика подряд одним eid. Чужой gadget в шести метрах — не сундук, и его
+  // исчезновение не должно отмечать точку.
+  probe("(function(){ window.__savedMarkers = markers; window.__savedMarkersTs = markersTs; })()");
+  const chest = run(`function(){
+    const p = points.find(q => groupOf(q.cat) === "Chests" && q.id != null);
+    if(!p) return JSON.stringify({ err: "нет сундуков" });
+    playerWorld = { wx: p.wx, wy: p.wy, wz: p.wz };
+    playerTs = Date.now(); playerStatus = "ok";
+    const mk = { wx: p.wx, wy: p.wy, wz: p.wz, type: "gadget",
+                 configID: 70290044, eid: 4242, px: 0, py: 0 };
+    collected.delete(p.id);
+    delete obs[p.id];
+    const cidBefore = chestIds["70290044"] | 0;
+    markers = []; markersTs = Date.now(); updateNear();
+    const one = obs[p.id] ? obs[p.id].s : "none";
+    markers = [mk]; markersTs = Date.now(); updateNear();
+    updateNear();
+    const st = obs[p.id] ? obs[p.id].s : "none";
+    const learned = chestIds["70290044"] | 0;
+    markers = [];
+    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Date.now(); updateNear(); }
+    const gone = obs[p.id] ? obs[p.id].s : "none";
+    return JSON.stringify({
+      id: p.id, cidBefore, learned, st, gone,
+      one, marked: collected.has(p.id),
+      sight: obs[p.id] ? obs[p.id].sight : 0,
+    });
+  }`);
+  const ch = JSON.parse(chest);
+  check("нашлась точка сундука", !ch.err, chest);
+  check("один тик не объявляет сундук стоящим", ch.one !== "present", chest);
+  check("два тика одним eid -> сундук в мире", ch.st === "present", chest);
+  check("cid сундука выучен", ch.learned > ch.cidBefore, chest);
+  check("исчезновение доказанного сундука -> забран", ch.gone === "gone", chest);
+  check("точка отмечена собранной", ch.marked === true, chest);
+
+  // чужой gadget рядом: не сундук, и отметки быть не должно
+  const decoy = run(`function(){
+    const p = points.find(q => groupOf(q.cat) === "Chests" && q.id != null);
+    playerWorld = { wx: p.wx, wy: p.wy, wz: p.wz };
+    playerTs = Date.now(); playerStatus = "ok";
+    collected.delete(p.id);
+    obs[p.id] = GSLogic.newRecord();
+    const mk = { wx: p.wx + 6.0, wy: p.wy, wz: p.wz, type: "gadget",
+                 configID: 12345678, eid: 777, px: 0, py: 0 };
+    for(let i = 0; i < 3; i++){ markers = [mk]; markersTs = Date.now(); updateNear(); }
+    const st = obs[p.id] ? obs[p.id].s : "none";
+    const sight = obs[p.id] ? (obs[p.id].sight | 0) : 0;
+    markers = [];
+    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Date.now(); updateNear(); }
+    return JSON.stringify({ st, sight, marked: collected.has(p.id) });
+  }`);
+  const dk = JSON.parse(decoy);
+  check("gadget в 6 м не считается сундуком", dk.st !== "present" && dk.sight === 0, decoy);
+  check("и точка не отмечается собранной", dk.marked === false, decoy);
+
+  // вернуть живые маркеры: дальше по списку на них опираются другие проверки
+  probe("(function(){ markers = window.__savedMarkers; markersTs = window.__savedMarkersTs; })()");
+
   // ---------- тайлы: fallback при пустом кеше ----------
   clearTiles();
   centerAt(0, 0, 6);                       // уровень 2, ничего не загружено

@@ -147,6 +147,26 @@ class IndexHtmlTest(unittest.TestCase):
         # крайний тайл обрезается по источнику, а не растягивается
         self.assertIn("ctx.drawImage(im, 0, 0, sw, sh, sp.x, sp.y, w, h);", self.html)
 
+    def test_chest_recognition_is_strict(self):
+        """Сундук опознаётся только объектом на точке, доказанным двумя тиками."""
+        self.assertIn("eid", self.html)
+        self.assertIn("GSLogic.findChestMatch(", self.html)
+        self.assertIn("GSLogic.observeChest(", self.html)
+        self.assertIn("GSLogic.isChestGroup(", self.html)
+        self.assertIn("GSLogic.canAutoLootChest(", self.html)
+        self.assertIn("GSLogic.canVisitEmptyChest(", self.html)
+        # выученная таблица cid живёт в localStorage и переживает перезагрузку
+        self.assertIn('const CHESTIDS_KEY = "gsmap.chestids.v1";', self.html)
+        self.assertIn("GSLogic.learnChestCid(", self.html)
+        # старый нестрогий путь удалён
+        self.assertNotIn("canAutoVisitChest", self.html)
+        self.assertNotIn("chestMinNearby", self.html)
+
+    def test_reader_reports_entity_id(self):
+        """Без eid фронт не отличит «тот же сундук» от «рядом другой gadget»."""
+        src = (ROOT / "gsmap-live.py").read_text(encoding="utf-8")
+        self.assertIn('"eid": e,', src)
+
     def test_auto_mark_needs_observation(self):
         self.assertIn("GSLogic.canAutoCollect(c.rec, c.d, group)", self.html)
         # старый счётчик «нет подряд» без памяти наблюдений — удалён

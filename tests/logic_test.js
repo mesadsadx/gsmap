@@ -90,11 +90,11 @@ ok(L.canAutoCollect(rec, 25.0, "Enemies") === false, "враг далеко — 
 ok(L.canAutoCollect(rec, 3.0, "Waypoints") === false, "телепорт автоотметкой не трогаем");
 ok(L.canAutoCollect(L.newRecord(), 1.0, "Chests") === false, "никогда не видели — не отмечаем");
 const visitChest = Object.assign(L.newRecord(), { visitMiss: L.CFG.chestVisitTicks });
-ok(L.canAutoVisitChest(visitChest, 3.0, "Chests", 5), "визит вплотную + активный мир -> сундук отмечается");
-ok(!L.canAutoVisitChest(visitChest, 5.0, "Chests", 5), "слишком далеко — не отмечаем");
-ok(!L.canAutoVisitChest(visitChest, 3.0, "Puzzle Chest", 5), "головоломочный сундук не отмечаем этим способом");
-ok(!L.canAutoVisitChest(visitChest, 3.0, "Chests", 0), "без живых сущностей рядом область может быть выгружена");
-ok(!L.canAutoVisitChest(L.newRecord(), 3.0, "Chests", 5), "без подтверждённых тиков визита не отмечаем");
+ok(L.canVisitEmptyChest(visitChest, 3.0, "Chests", 1), "визит вплотную + живой сундук рядом -> отмечается");
+ok(!L.canVisitEmptyChest(visitChest, 5.0, "Chests", 1), "слишком далеко — не отмечаем");
+ok(!L.canVisitEmptyChest(visitChest, 3.0, "Puzzle Chest", 1), "головоломочный сундук не отмечаем этим способом");
+ok(!L.canVisitEmptyChest(visitChest, 3.0, "Chests", 0), "ни одного живого сундука рядом -> область может быть выгружена");
+ok(!L.canVisitEmptyChest(L.newRecord(), 3.0, "Chests", 1), "без подтверждённых тиков визита не отмечаем");
 
 // «никогда не видели» не превращается в gone даже после сотни пропусков
 let never = L.newRecord();
@@ -153,6 +153,69 @@ const pruned = L.pruneRecords(many, 4);
 eq(Object.keys(pruned).length, 4, "обрезка до лимита");
 eq(Object.keys(pruned), ["p6", "p7", "p8", "p9"], "остаются самые свежие");
 eq(Object.keys(L.pruneRecords(many, 99)).length, 10, "под лимитом не режем");
+
+// ---------- сундуки: строгое опознание ----------
+// Один тик с объектом ничего не доказывает: близкий котёл/факел не должен
+// превращаться в «сундук стоит», иначе его исчезновение ложно закроет точку.
+let cr = L.newRecord();
+cr = L.observeChest(cr, true, 100, 0xAAA);
+ok(cr.seen !== true, "один тик одним объектом ещё не доказательство");
+ok(cr.s !== "present", "и состояние не present");
+
+cr = L.observeChest(cr, true, 100, 0xAAA);
+ok(cr.seen === true && cr.s === "present", "два тика одним eid -> сундук стоит");
+eq(cr.sight, 1, "одна сессия доказанного присутствия");
+
+// два разных объекта подряд — это не «сундук стоит», а мимо пробежали
+let ce = L.newRecord();
+ce = L.observeChest(ce, true, 100, 0xAAA);
+ce = L.observeChest(ce, true, 100, 0xBBB);
+ce = L.observeChest(ce, true, 100, 0xCCC);
+ok(ce.seen !== true, "разные eid подряд не дают доказательства");
+ok(!L.canAutoLootChest(ce, 2.0), "и забранным такой сундук не считается");
+
+// доказали, что стоит, потом он исчез
+let cg = L.observeChest(L.newRecord(), true, 100, 0xAAA);
+cg = L.observeChest(cg, true, 100, 0xAAA);
+ok(!L.canAutoLootChest(cg, 2.0), "пока стоит — не забран");
+for (let i = 0; i < L.CFG.chestGoneTicks; i++) cg = L.observeChest(cg, false, null, null);
+eq(cg.s, "gone", "после восьми пропусков — исчез");
+ok(L.canAutoLootChest(cg, 2.0), "доказанный сундук исчез рядом -> забран");
+ok(!L.canAutoLootChest(cg, 9.0), "исчез далеко — не наша отметка");
+ok(!L.canAutoLootChest(Object.assign({}, cg, { sight: 0 }), 2.0),
+   "без доказанного присутствия отметки нет");
+
+// «никогда не видели» не становится забранным
+let cu = L.newRecord();
+for (let i = 0; i < 20; i++) cu = L.observeChest(cu, false, null, null);
+ok(cu.s !== "gone" && !L.canAutoLootChest(cu, 1.0), "не видели -> не отмечаем");
+
+// строгий радиус: gadget в пяти метрах — не сундук
+const chestPoint = { wx: 0, wz: 0 };
+const gadgetAt = (d, cid, eid) => ({ wx: d, wz: 0, wy: 100, type: "gadget", configID: cid, eid });
+ok(L.findChestMatch(chestPoint, [gadgetAt(5, 70290044, 1)], null, null, {}) === null,
+   "gadget в 5 м от точки — не сундук");
+ok(L.findChestMatch(chestPoint, [gadgetAt(2.5, 70290044, 1)], null, null, {}) !== null,
+   "gadget вплотную — кандидат в сундук");
+ok(L.findChestMatch(chestPoint, [{ wx: 1, wz: 0, type: "monster", configID: 20010201 }], null, null, {}) === null,
+   "монстр сундуком не считается");
+
+// выученные cid получают больший допуск
+let table = {};
+ok(!L.chestCidKnown(table, 70290044), "в пустой таблице cid не выучен");
+for (let i = 0; i < L.CFG.chestLearnHits; i++) table = L.learnChestCid(table, 70290044, 2.0);
+ok(L.chestCidKnown(table, 70290044), "три голоса — cid выучен");
+eq(L.chestMatchR(table, 70290044), L.CFG.chestKnownR, "выученный cid ищется шире");
+eq(L.chestMatchR(table, 12345678), L.CFG.chestR, "незнакомый — строго");
+ok(L.findChestMatch(chestPoint, [gadgetAt(4.0, 70290044, 1)], null, null, table) !== null,
+   "выученный сундук находится и в 4 м");
+ok(!L.findChestMatch(chestPoint, [gadgetAt(6.0, 70290044, 1)], null, null, table),
+   "но не в шести");
+table = L.learnChestCid(table, 70290044, 9.0);
+eq(table["70290044"], L.CFG.chestLearnHits, "далёкий объект cid не учит");
+
+ok(L.isChestGroup("Chests") && L.isChestGroup("Puzzle Chest"), "обе группы — сундучные");
+ok(!L.isChestGroup("Ores"), "руда — не сундук");
 
 // ---------- пирамида тайлов: геометрия ----------
 const SC = [0.25, 0.5, 1, 2];

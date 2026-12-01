@@ -1108,6 +1108,7 @@ async function loadMarkers(){
         const p = worldToPixel(m.wx, m.wz); if(!p) continue; px=p.x; py=p.y;
       } else continue;
       list.push({ px, py, wx:m.wx, wy:m.wy, wz:m.wz, type:m.type,
+                  configID:m.configID, eid:m.eid,
                   label:m.label, color:m.color, pointId:null, icon:null });
     }
     markers = list;                    // подмена целиком, а не чистка на месте
@@ -1148,7 +1149,12 @@ function linkMarkers(){
 // Состояние точки живёт между обновлениями: «видели объект» и «объекта нет»
 // — разные вещи, и только переход «видели -> стабильно нет» разрешает отметку.
 const OBS_KEY = "gsmap.obs.v1";
-let obs = {};                        // id точки -> {s,seen,hit,miss,wy,t}
+const CHESTIDS_KEY = "gsmap.chestids.v1";
+let obs = {};                        // id точки -> {s,seen,hit,miss,wy,t,instN,sight}
+// Выученные configID сундуков: cid -> сколько раз он стоял вплотную к точке.
+// Заполняется само, переживает перезагрузку, ускоряет опознание на новых местах.
+let chestIds = {};
+let chestIdsDirty = false;
 let obsSaveTimer = 0;
 let nearRows = new Map();            // ключ строки -> узлы DOM (без innerHTML-пересборки)
 let nearOrder = "";
@@ -1158,6 +1164,16 @@ function loadObs(){
     const raw = JSON.parse(localStorage.getItem(OBS_KEY) || "{}");
     obs = (raw && typeof raw === "object") ? raw : {};
   }catch(e){ obs = {}; }
+  try{
+    const raw = JSON.parse(localStorage.getItem(CHESTIDS_KEY) || "{}");
+    chestIds = (raw && typeof raw === "object") ? raw : {};
+  }catch(e){ chestIds = {}; }
+}
+
+function saveChestIds(){
+  if(!chestIdsDirty) return;
+  chestIdsDirty = false;
+  try{ localStorage.setItem(CHESTIDS_KEY, JSON.stringify(chestIds)); }catch(e){}
 }
 function queueObsSave(){
   if(obsSaveTimer) return;
@@ -1210,40 +1226,71 @@ function updateNear(){
     const dx = m.wx - pw.wx, dz = m.wz - pw.wz;
     if(dx*dx + dz*dz <= 40*40) nearbyLive++;
   }
-  let touched = false;
+  // Сундуки в этой области, которые прямо сейчас видны в мире. Это доказательство,
+  // что мир прогружен: без него «сундука нет» ничего не значит.
+  let chestAreaLive = 0;
+  for(const c of cand){
+    const r = c.p.id != null ? obs[c.p.id] : null;
+    if(r && r.s === "present" && GSLogic.isChestGroup(groupOf(c.p.cat))) chestAreaLive++;
+  }
+
+  let touched = false, learned = false;
   for(const c of cand){
     const id = c.p.id;
     if(id == null){ continue; }
     let rec = obs[id] || null;
     if(fresh){
       const group = groupOf(c.p.cat);
-      const m = GSLogic.findMatch(c.p, group, markers, rec, pw);
-      const next = GSLogic.observe(rec, !!m, m ? m.wy : null);
-      // Для обычных сундуков: если подошли почти вплотную, область явно
-      // активна, но gadget нет — накапливаем отдельное доказательство визита.
-      if(group === "Chests" && c.d <= GSLogic.CFG.chestVisitR && !m && nearbyLive >= GSLogic.CFG.chestMinNearby)
+      const chest = GSLogic.isChestGroup(group);
+      let next, seenNow = false;
+      if(chest){
+        // Строгое опознание: только объект почти на самой точке, и только
+        // когда он простоял там два тика подряд одним и тем же eid.
+        const hit = GSLogic.findChestMatch(c.p, markers, rec, pw, chestIds);
+        seenNow = !!hit;
+        if(hit && hit.marker.configID != null){
+          const before = chestIds[String(hit.marker.configID)] | 0;
+          chestIds = GSLogic.learnChestCid(chestIds, hit.marker.configID, hit.dist);
+          if((chestIds[String(hit.marker.configID)] | 0) !== before) learned = true;
+        }
+        next = GSLogic.observeChest(rec, seenNow, hit ? hit.marker.wy : null,
+                                    hit ? hit.marker.eid : null);
+      } else {
+        const m = GSLogic.findMatch(c.p, group, markers, rec, pw);
+        seenNow = !!m;
+        next = GSLogic.observe(rec, seenNow, m ? m.wy : null);
+      }
+      // Отдельное доказательство «подошёл вплотную, а сундука нет».
+      if(chest && c.d <= GSLogic.CFG.chestVisitR && !seenNow)
         next.visitMiss = (rec && rec.visitMiss || 0) + 1;
       else
         next.visitMiss = 0;
       next.t = now;
-      if(!sameRec(rec, next) || (rec && rec.visitMiss) !== next.visitMiss){ obs[id] = next; touched = true; }
+      if(!sameRec(rec, next) || (rec && rec.visitMiss) !== next.visitMiss ||
+         (rec && rec.sight) !== next.sight){ obs[id] = next; touched = true; }
       rec = next;
     }
     c.rec = rec;
     c.present = !!(rec && rec.s === "present");
   }
   if(touched) queueObsSave();
+  if(learned){ chestIdsDirty = true; saveChestIds(); }
 
-  // Автоотметка: обычный переход «видели -> исчез» или подтверждённый
-  // визит вплотную в активной области для сундука, который ридер не видел.
+  // Автоотметка. Сундуки идут своим путём: нужен либо доказанный «видели ->
+  // стабильно нет», либо визит вплотную там, где другие сундуки видны.
   let marked = false;
   if(fresh) for(const c of cand){
     const id = c.p.id;
     if(id == null || collected.has(id)) continue;
     const group = groupOf(c.p.cat);
-    const gone = GSLogic.canAutoCollect(c.rec, c.d, group);
-    const visitedChest = GSLogic.canAutoVisitChest(c.rec, c.d, group, nearbyLive);
-    if(!gone && !visitedChest) continue;
+    let hit;
+    if(GSLogic.isChestGroup(group)){
+      hit = GSLogic.canAutoLootChest(c.rec, c.d) ||
+            GSLogic.canVisitEmptyChest(c.rec, c.d, group, chestAreaLive);
+    } else {
+      hit = GSLogic.canAutoCollect(c.rec, c.d, group);
+    }
+    if(!hit) continue;
     collected.add(id);
     marked = true;
   }

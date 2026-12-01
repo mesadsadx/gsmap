@@ -48,9 +48,18 @@
     enemyAutoR: 24.0,   // враги: после боя игрок не обязан стоять точно на спавне
     chestVisitR: 4.0,   // сундук: игрок подошёл вплотную, но gadget не обнаружен
     chestVisitTicks: 8, // отсутствие подтверждено 8 свежими тиками
-    chestMinNearby: 3,  // рядом должны читаться другие живые сущности
     autoTicks: 4,       // столько тиков «нет» подряд — и объект считается подобранным
     maxRecords: 5000,   // сколько наблюдений держим в localStorage
+
+    // Сундуки опознаются строже остальных: у них есть точное место в данных, и
+    // на 9 м вокруг обычно полно чужих gadget'ов (котлы, горшки, костры).
+    chestR: 3.0,        // сущность должна стоять почти точно на точке
+    chestKnownR: 4.5,   // cid уже выучен как сундучный — допуск чуть шире
+    chestProofTicks: 2, // столько тиков подряд ОДНИМ объектом = он реально стоит
+    chestGoneTicks: 8,  // столько «нет» подряд после доказанного сундука = забран
+    chestLearnR: 2.5,   // ближе — cid считается кандидатом в сундучные
+    chestLearnHits: 3,  // столько подтверждений — cid выучен
+    chestAreaR: 60.0,   // радиус, в котором ищем другие сундуки («область прогружена»)
   };
 
   function newRecord() {
@@ -80,6 +89,57 @@
 
   function isAutoGroup(group) {
     return AUTO_GROUPS.has(group);
+  }
+
+  // Группы, где объект — сундук: их опознаём по отдельным, строгим правилам.
+  const CHEST_GROUPS = new Set(["Chests", "Puzzle Chest"]);
+  function isChestGroup(group) {
+    return CHEST_GROUPS.has(group);
+  }
+
+  // ---- таблица «какие configID бывают сундуками» ----
+  // Заполняется сама: когда сущность стоит в 2.5 м от wiki-точки сундука, её
+  // cid получает голос. Три голоса — cid считается сундучным. До этого работаем
+  // по одной геометрии, поэтому холодный старт тоже опознаёт сундуки.
+  function learnChestCid(table, cid, dist, cfg) {
+    const C = cfg || CFG;
+    if (cid == null || !(dist <= C.chestLearnR)) return table || {};
+    const out = table && typeof table === "object" ? table : {};
+    const key = String(cid);
+    const n = (out[key] | 0) + 1;
+    if (n <= 255) out[key] = n;
+    return out;
+  }
+
+  function chestCidKnown(table, cid, cfg) {
+    const C = cfg || CFG;
+    if (!table || cid == null) return false;
+    return (table[String(cid)] | 0) >= C.chestLearnHits;
+  }
+
+  function chestMatchR(table, cid, cfg) {
+    const C = cfg || CFG;
+    return chestCidKnown(table, cid, cfg) ? C.chestKnownR : C.chestR;
+  }
+
+  // Строгий поиск сундука: только gadget/special, только рядом с точкой.
+  // Выученные сундучные cid получают чуть больший допуск, случайные — нет.
+  function findChestMatch(point, markers, rec, player, table, cfg) {
+    const C = cfg || CFG;
+    const known = rec && typeof rec.wy === "number";
+    const refY = known ? rec.wy : (player && typeof player.wy === "number" ? player.wy : null);
+    const heightR = known ? C.learnR : C.heightR;
+    let best = null, bestD = Infinity, bestR = 0;
+    for (const m of markers) {
+      if (m.type !== "gadget" && m.type !== "special") continue;
+      if (typeof m.wx !== "number" || typeof m.wz !== "number") continue;
+      const r = chestMatchR(table, m.configID, C);
+      const d2 = (m.wx - point.wx) ** 2 + (m.wz - point.wz) ** 2;
+      if (d2 > r * r) continue;
+      if (refY !== null && typeof m.wy === "number" && Math.abs(m.wy - refY) > heightR) continue;
+      if (d2 < bestD) { bestD = d2; bestR = r; best = m; }
+    }
+    return best ? { marker: best, dist: Math.sqrt(bestD), r: bestR } : null;
   }
 
   // Ищет живую сущность, которая может быть этой точкой.
@@ -126,6 +186,61 @@
     return r;
   }
 
+  // Состояние сундука. Отличие от observe(): «в мире» ставится только после
+  // того, как ОДИН И ТОТ ЖЕ объект (eid) простоял на точке два тика подряд.
+  // Иначе близкий котёл или факел на секунду выдавался за сундук, и потом
+  // «исчезновение» этого gadget'а ложно отмечало сундук собранным.
+  function observeChest(rec, present, wy, eid, cfg) {
+    const C = cfg || CFG;
+    const r = Object.assign(newRecord(), rec || {});
+    if (present) {
+      r.miss = 0;
+      r.hit += 1;
+      if (eid != null && r.inst === eid) r.instN = (r.instN | 0) + 1;
+      else { r.inst = eid == null ? null : eid; r.instN = 1; }
+      const proof = r.instN >= C.chestProofTicks;
+      if (proof) {
+        // sight — число отдельных «сессий» доказанного присутствия, а не тиков:
+        // по нему видно, что сундук действительно стоял, а не мелькнул однажды.
+        if (r.s !== "present") r.sight = (r.sight | 0) + 1;
+        r.s = "present";
+        r.seen = true;
+      }
+      if (typeof wy === "number") r.wy = wy;
+    } else {
+      r.hit = 0;
+      r.inst = null;
+      r.instN = 0;
+      r.miss += 1;
+      if (!r.seen) r.s = "unknown";
+      else if (r.miss >= C.chestGoneTicks) r.s = "gone";
+    }
+    return r;
+  }
+
+  // Сундук забран: его доказанно видели, он стабильно исчез, и мы всё ещё рядом.
+  // Без доказанного «видели» отметка не ставится вообще.
+  function canAutoLootChest(rec, dist, cfg) {
+    const C = cfg || CFG;
+    if (!rec || rec.seen !== true) return false;
+    if (rec.s !== "gone") return false;
+    if (rec.miss < C.chestGoneTicks) return false;
+    if ((rec.sight | 0) < 1) return false;       // ни разу не доказан — не отмечаем
+    return dist <= C.chestR + 1.0;
+  }
+
+  // Сундук, которого ридер ни разу не увидел (выгрузился раньше, чем попал в
+  // кадр). Отмечаем только если в этой же области ДРУГИЕ сундуки реально
+  // видны — значит мир прогружен, а не пуст. areaLive приходит от вызывающего.
+  function canVisitEmptyChest(rec, dist, group, areaLive, cfg) {
+    const C = cfg || CFG;
+    if (group !== "Chests") return false;      // у «Puzzle Chest» точка — якорь, не сундук
+    if (!rec || rec.seen === true) return false;
+    if (dist > C.chestVisitR) return false;
+    if ((rec.visitMiss || 0) < C.chestVisitTicks) return false;
+    return (areaLive | 0) >= 1;
+  }
+
   // Автоотметка. Только: видели раньше, сейчас стабильно нет, стоим вплотную,
   // группа вообще подлежит сбору. Отсутствие без наблюдения не считается.
   function canAutoCollect(rec, dist, group, cfg) {
@@ -138,23 +253,13 @@
     return dist <= radius;
   }
 
-  // Запасной путь для сундуков, которые ридер ни разу не увидел: игрок
-  // подошёл вплотную в загруженной области, рядом есть другие живые сущности,
-  // но сам gadget стабильно отсутствует. Это не срабатывает на дальних точках.
-  function canAutoVisitChest(rec, dist, group, nearbyLive, cfg) {
-    const C = cfg || CFG;
-    if (group !== "Chests" || !rec) return false;
-    if (dist > C.chestVisitR) return false;
-    if ((rec.visitMiss || 0) < C.chestVisitTicks) return false;
-    return nearbyLive >= C.chestMinNearby;
-  }
-
   function statusLabel(rec, collected, group) {
     if (collected) return group === "Enemies"
       ? { key: "defeated", text: "побеждён" }
       : { key: "collected", text: "собрано" };
     if (!rec || rec.seen !== true) return { key: "unseen", text: "не виден" };
     if (rec.s === "present") return { key: "present", text: "в мире" };
+    if (isChestGroup(group)) return { key: "gone", text: "забран" };
     return { key: "gone", text: "исчез" };
   }
 
@@ -302,11 +407,18 @@
     newRecord: newRecord,
     catShown: catShown,
     expectedTypes: expectedTypes,
+    isChestGroup: isChestGroup,
+    learnChestCid: learnChestCid,
+    chestCidKnown: chestCidKnown,
+    chestMatchR: chestMatchR,
+    findChestMatch: findChestMatch,
+    observeChest: observeChest,
+    canAutoLootChest: canAutoLootChest,
+    canVisitEmptyChest: canVisitEmptyChest,
     isAutoGroup: isAutoGroup,
     findMatch: findMatch,
     observe: observe,
     canAutoCollect: canAutoCollect,
-    canAutoVisitChest: canAutoVisitChest,
     statusLabel: statusLabel,
     yawVector: yawVector,
     screenDir: screenDir,
