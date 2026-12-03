@@ -25,3 +25,4 @@ dump/
 # compiled binaries (build from the .rs sources)
 gscan
 pefind
+gtextmap

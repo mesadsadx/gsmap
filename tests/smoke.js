@@ -370,24 +370,27 @@ async function main() {
     collected.delete(p.id);
     delete obs[p.id];
     const cidBefore = chestIds["70290044"] | 0;
-    markers = []; markersTs = Date.now(); updateNear();
+    markers = []; markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear();
     const one = obs[p.id] ? obs[p.id].s : "none";
-    markers = [mk]; markersTs = Date.now(); updateNear();
-    updateNear();
+    markers = [mk]; markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear();
+    updateNear(); // повторный опрос того же снимка не доказывает присутствие
+    const duplicate = obs[p.id] ? obs[p.id].s : "none";
+    markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear();
     const st = obs[p.id] ? obs[p.id].s : "none";
     const learned = chestIds["70290044"] | 0;
     markers = [];
-    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Date.now(); updateNear(); }
+    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear(); }
     const gone = obs[p.id] ? obs[p.id].s : "none";
     return JSON.stringify({
       id: p.id, cidBefore, learned, st, gone,
-      one, marked: collected.has(p.id),
+      one, duplicate, marked: collected.has(p.id),
       sight: obs[p.id] ? obs[p.id].sight : 0,
     });
   }`);
   const ch = JSON.parse(chest);
   check("нашлась точка сундука", !ch.err, chest);
   check("один тик не объявляет сундук стоящим", ch.one !== "present", chest);
+  check("повтор снимка не считается новым наблюдением", ch.duplicate !== "present", chest);
   check("два тика одним eid -> сундук в мире", ch.st === "present", chest);
   check("cid сундука выучен", ch.learned > ch.cidBefore, chest);
   check("исчезновение доказанного сундука -> забран", ch.gone === "gone", chest);
@@ -402,11 +405,11 @@ async function main() {
     obs[p.id] = GSLogic.newRecord();
     const mk = { wx: p.wx + 6.0, wy: p.wy, wz: p.wz, type: "gadget",
                  configID: 12345678, eid: 777, px: 0, py: 0 };
-    for(let i = 0; i < 3; i++){ markers = [mk]; markersTs = Date.now(); updateNear(); }
+    for(let i = 0; i < 3; i++){ markers = [mk]; markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear(); }
     const st = obs[p.id] ? obs[p.id].s : "none";
     const sight = obs[p.id] ? (obs[p.id].sight | 0) : 0;
     markers = [];
-    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Date.now(); updateNear(); }
+    for(let i = 0; i < GSLogic.CFG.chestGoneTicks + 2; i++){ markersTs = Math.max(Date.now(), lastObservedMarkersTs + 1); updateNear(); }
     return JSON.stringify({ st, sight, marked: collected.has(p.id) });
   }`);
   const dk = JSON.parse(decoy);

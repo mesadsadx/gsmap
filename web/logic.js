@@ -198,7 +198,7 @@
       r.hit += 1;
       if (eid != null && r.inst === eid) r.instN = (r.instN | 0) + 1;
       else { r.inst = eid == null ? null : eid; r.instN = 1; }
-      const proof = r.instN >= C.chestProofTicks;
+      const proof = eid != null && r.instN >= C.chestProofTicks;
       if (proof) {
         // sight — число отдельных «сессий» доказанного присутствия, а не тиков:
         // по нему видно, что сундук действительно стоял, а не мелькнул однажды.
@@ -259,7 +259,7 @@
       : { key: "collected", text: "собрано" };
     if (!rec || rec.seen !== true) return { key: "unseen", text: "не виден" };
     if (rec.s === "present") return { key: "present", text: "в мире" };
-    if (isChestGroup(group)) return { key: "gone", text: "забран" };
+    if (isChestGroup(group)) return { key: "gone", text: "исчез" };
     return { key: "gone", text: "исчез" };
   }
 
@@ -422,13 +422,15 @@
     return step >= 0 && step < 100 ? step : null;
   }
 
-  // Строка для панели. finish/fail — массивы отметок прогресса; семантику
-  // списка (что именно считает игра) ещё не калибровали, поэтому показываем
-  // только количество, а не «2 из 3».
+  // Строка для панели. Имя приходит из HUD-панели игры (gtextmap --qname):
+  // текстмап в этой сборке нативный, хеш -> строка снаружи не читается.
+  // finish/fail — массивы отметок прогресса; семантику списка (что именно
+  // считает игра) ещё не калибровали, поэтому показываем только количество.
   function questLine(row) {
     if (!row || !Number.isInteger(row.id)) return null;
     if (row.present === false) return row.id + " — не в сцене";
-    const parts = [String(row.id)];
+    const named = typeof row.name === "string" && row.name.length > 0;
+    const parts = [named ? row.name + " (" + row.id + ")" : String(row.id)];
     const step = questStep(row.config, row.id);
     if (step !== null) parts.push("шаг " + step);
     parts.push(questStateLabel(row.state));
@@ -436,6 +438,7 @@
     if (marks) parts.push("отметки " + marks);
     const fails = Array.isArray(row.fail) ? row.fail.length : 0;
     if (fails) parts.push("провалы " + fails);
+    if (typeof row.objective === "string" && row.objective) parts.push(row.objective);
     return parts.join(" · ");
   }
 

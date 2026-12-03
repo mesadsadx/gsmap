@@ -166,6 +166,11 @@ cr = L.observeChest(cr, true, 100, 0xAAA);
 ok(cr.seen === true && cr.s === "present", "два тика одним eid -> сундук стоит");
 eq(cr.sight, 1, "одна сессия доказанного присутствия");
 
+// Отсутствующий идентификатор не доказывает, что объект тот же самый.
+let noId = L.observeChest(L.newRecord(), true, 100, null);
+noId = L.observeChest(noId, true, 100, null);
+ok(!noId.seen, "без eid повторные наблюдения не подтверждают сундук");
+
 // два разных объекта подряд — это не «сундук стоит», а мимо пробежали
 let ce = L.newRecord();
 ce = L.observeChest(ce, true, 100, 0xAAA);
@@ -289,6 +294,16 @@ eq(L.questLine({ id: 3020, present: false }), "3020 — не в сцене",
 eq(L.questLine({ id: 3020, present: true, config: 302014, state: 2,
                  finish: [1, 2], fail: [7] }),
    "3020 · шаг 14 · в процессе · отметки 2 · провалы 1", "отметки прогресса в строке");
+eq(L.questLine({ id: 3021, present: true, config: 302116, state: 3,
+                 finish: [], fail: [], name: "Тайна знойной пустыни",
+                 objective: "Отправляйтесь вглубь руин" }),
+   "Тайна знойной пустыни (3021) · шаг 16 · завершён · Отправляйтесь вглубь руин",
+   "имя и текущая цель из HUD-панели игры");
+eq(L.questLine({ id: 3021, present: true, config: 302116, state: 2,
+                 finish: [], fail: [], name: "", objective: "" }),
+   "3021 · шаг 16 · в процессе", "пустое имя — только id, без пустых хвостов");
+eq(L.questLine({ id: 3021, present: false, name: "Тайна знойной пустыни" }),
+   "3021 — не в сцене", "без актёра строку не раздуваем");
 eq(L.questLine(null), null, "нет данных — нет строки");
 
 console.log(`passed ${passed}, failed ${failed}`);

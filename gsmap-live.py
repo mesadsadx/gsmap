@@ -37,7 +37,7 @@ gsmap-live.py — read-only живой ридер мира Genshin 7.2.0.
     python3 gsmap-live.py --once
     python3 gsmap-live.py --loop --interval 0.2
 """
-import argparse, json, math, os, struct, sys, tempfile, threading, time
+import argparse, json, math, os, struct, subprocess, sys, tempfile, threading, time
 
 ARENA_SLOT       = 0x586B480
 OFF_INLEVEL      = 0x6DA0
@@ -101,8 +101,16 @@ QUEST_CACHE      = os.path.join(tempfile.gettempdir(), "gsmap-quest-cache.json")
 QUEST_SCAN_CAP   = 512 << 20  # регионы больше — резервации, там объектов нет
 RICH_MIN         = 8          # столько живых коллекций отличают контейнер от шаблона
 
+# Имя квеста. В памяти лежит только хеш текстмапа, а сам текстмап в этой сборке
+# нативный — снаружи его не разобрать. Зато HUD-панель игры держит уже готовую
+# строку рядом с mainQuestId, и достаёт её gtextmap (Rust): скан класса 30 с на
+# холодную, 12 мс по кешу. Питон только запускает его и читает JSON.
+QNAME_MS         = 4.0        # панель обновляется раз в несколько секунд
+QNAME_COLD_S     = 90.0       # холодный скан; дольше — убиваем и пробуем позже
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB  = os.path.join(HERE, "web")
+QNAME_BIN = os.path.join(HERE, "gtextmap")
 
 
 def find_pid():
@@ -535,6 +543,10 @@ class QuestWatch:
         self.pid = pid
         self.save = None
         self.klass = None
+        self.hint = None          # {"id","name","objective",...} из gtextmap
+        self._qp = None           # живой процесс gtextmap --qname
+        self._qp_started = 0.0
+        self._qname_next = 0.0
         self._stop = threading.Event()
         self._thread = None
 
@@ -741,6 +753,67 @@ class QuestWatch:
             return []
         return m.array_u32(arr)[:n]
 
+    # ---- имя квеста ----
+    def _qname_start(self):
+        """Запустить gtextmap --qname, если прошлый уже отработал.
+
+        Имя берётся из HUD-панели самой игры: там рядом с mainQuestId лежит уже
+        переведённая строка. Разбирать нативный текстмап снаружи нельзя, а панель
+        отдаёт готовое. Бинарь не обязателен: без него панель просто без имён.
+        """
+        if self._qp or time.monotonic() < self._qname_next:
+            return
+        if not (os.path.isfile(QNAME_BIN) and os.access(QNAME_BIN, os.X_OK)):
+            self._qname_next = time.monotonic() + 60.0
+            return
+        try:
+            self._qp = subprocess.Popen(
+                [QNAME_BIN, "--qname", "--pid", str(self.pid)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace")
+        except OSError:
+            self._qp = None
+            self._qname_next = time.monotonic() + 60.0
+            return
+        self._qp_started = time.monotonic()
+
+    def _qname_poll(self):
+        """Забрать результат, не блокируя поток квестов.
+
+        Холодный скан класса — до полуминуты, и ждать его здесь нельзя: шаг
+        квеста всё это время стоял бы на месте.
+        """
+        p = self._qp
+        if not p:
+            return
+        rc = p.poll()
+        if rc is None:
+            if time.monotonic() - self._qp_started > QNAME_COLD_S:
+                p.kill()
+                try:
+                    p.communicate(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                self._qp = None
+                self._qname_next = time.monotonic() + 60.0
+            return
+        out = ""
+        try:
+            if p.stdout:
+                out = p.stdout.read() or ""
+                p.stdout.close()
+        except (OSError, ValueError):
+            out = ""
+        self._qp = None
+        # Ошибку тоже откладываем: битый бинарь не должен дёргаться каждую секунду.
+        self._qname_next = time.monotonic() + QNAME_MS
+        try:
+            d = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return
+        if isinstance(d, dict) and d.get("ok"):
+            self.hint = d
+
     def read(self):
         m = self.m
         tracked = []
@@ -767,6 +840,14 @@ class QuestWatch:
                 "finish": self._progress(m.u64(q + Q_FINISH)),
                 "fail": self._progress(m.u64(q + Q_FAIL)),
             })
+        # Имя короткое и относится к квесту, а не к актёру сцены: подмешиваем его
+        # к строке, даже если актёр уже ушёл из словаря (квест могли сменить).
+        h = self.hint or {}
+        if isinstance(h.get("id"), int):
+            for r in rows:
+                if r["id"] == h["id"]:
+                    r["name"] = h.get("name") or None
+                    r["objective"] = h.get("objective") or None
         return rows
 
     def emit(self, status, rows=None):
@@ -779,6 +860,8 @@ class QuestWatch:
             t0 = time.monotonic()
             ok = False
             try:
+                self._qname_poll()
+                self._qname_start()
                 if self.save or self._resolve():
                     self.emit("ok", self.read())
                     ok = True
@@ -804,6 +887,12 @@ class QuestWatch:
 
     def stop(self):
         self._stop.set()
+        if self._qp:
+            try:
+                self._qp.kill()
+            except OSError:
+                pass
+            self._qp = None
 
 
 def main():

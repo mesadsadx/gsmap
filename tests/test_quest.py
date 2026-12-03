@@ -7,6 +7,7 @@
 раскладке и проверяем, что ридер достаёт из него отслеживаемые квесты.
 """
 import importlib.util
+import io
 import pathlib
 import struct
 import unittest
@@ -274,6 +275,54 @@ class QuestReadTest(unittest.TestCase):
         # объект по этому адресу перезаписан после рестарта — кеш не годится
         m.img.p64(qw.save, klass(m.img, "SomethingElse"))
         self.assertFalse(qw._verify(qw.save, qw.klass))
+
+    def test_name_merged_by_id(self):
+        """Имя из HUD-панели относится к квесту, а не к актёру сцены."""
+        qw = world(quests={23023: (2302301, 2, (), ()), 3020: (302014, 2, (), ())})
+        qw.hint = {"ok": True, "id": 3020, "name": "Тайна знойной пустыни",
+                   "objective": "Войдите в таинственные руины"}
+        rows = qw.read()
+        self.assertNotIn("name", rows[0])
+        self.assertEqual(rows[1]["name"], "Тайна знойной пустыни")
+        self.assertEqual(rows[1]["objective"], "Войдите в таинственные руины")
+
+    def test_name_attached_even_out_of_scene(self):
+        """Квест сменили — актёра в словаре уже нет, а имя панель всё ещё держит."""
+        qw = world(tracked=(424242,), quests={})
+        qw.hint = {"ok": True, "id": 424242, "name": "Имя", "objective": None}
+        row = qw.read()[0]
+        self.assertEqual(row, {"id": 424242, "present": False,
+                               "name": "Имя", "objective": None})
+
+    def test_missing_qname_binary_degrades(self):
+        """Без gtextmap панель работает без имён: ни исключения, ни спама."""
+        qw = world(quests={23023: (2302301, 2, (), ())})
+        old = live.QNAME_BIN
+        live.QNAME_BIN = str(ROOT / "нет-такого-бинаря")
+        try:
+            qw._qname_start()
+            self.assertIsNone(qw._qp)
+            self.assertGreater(qw._qname_next, 0)
+            self.assertEqual(qw.read()[0]["id"], 23023)
+        finally:
+            live.QNAME_BIN = old
+
+    def test_qname_json_parsed_and_rejected(self):
+        """Строка не JSON или ok=false — прежнее имя не затирается."""
+        qw = world(quests={})
+        qw.hint = {"ok": True, "id": 1, "name": "старое"}
+
+        class Proc:
+            def __init__(self, out):
+                self.stdout = io.StringIO(out)
+            def poll(self):
+                return 0
+
+        for out in ("не json", '{"ok":false}', ""):
+            qw._qp = Proc(out)
+            qw._qname_poll()
+            self.assertIsNone(qw._qp)
+            self.assertEqual(qw.hint["name"], "старое")
 
 
 if __name__ == "__main__":

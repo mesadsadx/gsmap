@@ -198,7 +198,7 @@ class IndexHtmlTest(unittest.TestCase):
         self.assertIn("GSLogic.observeChest(", self.html)
         self.assertIn("GSLogic.isChestGroup(", self.html)
         self.assertIn("GSLogic.canAutoLootChest(", self.html)
-        self.assertIn("GSLogic.canVisitEmptyChest(", self.html)
+        self.assertNotIn("GSLogic.canVisitEmptyChest(", self.html)
         # выученная таблица cid живёт в localStorage и переживает перезагрузку
         self.assertIn('const CHESTIDS_KEY = "gsmap.chestids.v1";', self.html)
         self.assertIn("GSLogic.learnChestCid(", self.html)

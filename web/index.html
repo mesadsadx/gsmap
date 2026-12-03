@@ -117,6 +117,20 @@
     border:1px solid transparent;background:none;color:#55606c;border-radius:4px}
   #layerpanel .catrow .pinbtn:hover{color:var(--accent);border-color:var(--line)}
   #layerpanel .catrow .pinbtn.on{color:var(--accent);border-color:var(--line)}
+  /* Более читаемые панели, не перекрывающие карту на узком экране. */
+  :root{--bg:#0d141a;--panel:#17232deF;--line:#3a4b56;--fg:#eef5f5;--dim:#a6b8bf;--accent:#73dfcb}
+  .btn,#hud,#bar,#calibpanel,#diagpanel,#layerpanel,#nearpanel{box-shadow:0 8px 30px #0006;backdrop-filter:blur(14px)}
+  .btn,button{transition:border-color .15s,color .15s,background-color .15s}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #nearpanel .np{padding:7px 2px;gap:9px}
+  #nearpanel .np:hover{background:#ffffff0b}
+  #layerpanel h3,#nearpanel h3,#diagpanel h3,#calibpanel h3{font-size:13px;letter-spacing:.03em}
+  @media(max-width:600px){
+    #calibpanel,#diagpanel,#layerpanel,#nearpanel{left:58px;right:8px;width:auto;max-height:calc(100dvh - 110px)}
+    #zoomctl{left:8px;top:8px;gap:4px} #zoomctl .btn{width:42px} #zoomctl .btn.wide{padding:0 3px;font-size:10px}
+    #hud{top:auto;bottom:8px;right:8px;min-width:0;font-size:10px;padding:6px 8px}
+    #bar{bottom:8px;left:8px;font-size:10px;max-width:48%;flex-wrap:wrap} #hint{display:none}
+  }
 </style>
 </head>
 <body>
@@ -1194,9 +1208,10 @@ function renderQuest(){
   } else {
     // Первый в trackingMainQuestIDList — тот, что ведёт HUD игры.
     const q = questRows[0];
+    const who = (typeof q.name === "string" && q.name) ? q.name : String(q.id);
     head = q.present === false
-      ? q.id + " · не в сцене"
-      : q.id + " · " + GSLogic.questStateLabel(q.state);
+      ? who + " · не в сцене"
+      : who + " · " + GSLogic.questStateLabel(q.state);
   }
   $("hquest").textContent = head;
 
@@ -1287,6 +1302,7 @@ let chestIdsDirty = false;
 let obsSaveTimer = 0;
 let nearRows = new Map();            // ключ строки -> узлы DOM (без innerHTML-пересборки)
 let nearOrder = "";
+let lastObservedMarkersTs = 0; // один снимок сущностей — одно наблюдение
 
 function loadObs(){
   try{
@@ -1347,28 +1363,16 @@ function updateNear(){
   // на устаревших данных состояние не двигаем: «нет ответа» != «объекта нет»
   const fresh = isFresh(markersTs) && isFresh(playerTs) && playerStatus === "ok";
   const now = Date.now();
-  // Считаем локальную активность мира: без неё отсутствие gadget может
-  // означать выгруженную область, а не открытый сундук.
-  let nearbyLive = 0;
-  if(fresh) for(const m of markers){
-    if(typeof m.wx !== "number" || typeof m.wz !== "number") continue;
-    const dx = m.wx - pw.wx, dz = m.wz - pw.wz;
-    if(dx*dx + dz*dz <= 40*40) nearbyLive++;
-  }
-  // Сундуки в этой области, которые прямо сейчас видны в мире. Это доказательство,
-  // что мир прогружен: без него «сундука нет» ничего не значит.
-  let chestAreaLive = 0;
-  for(const c of cand){
-    const r = c.p.id != null ? obs[c.p.id] : null;
-    if(r && r.s === "present" && GSLogic.isChestGroup(groupOf(c.p.cat))) chestAreaLive++;
-  }
-
+  const newSnapshot = fresh && markersTs !== lastObservedMarkersTs;
+  if(newSnapshot) lastObservedMarkersTs = markersTs;
   let touched = false, learned = false;
   for(const c of cand){
     const id = c.p.id;
     if(id == null){ continue; }
     let rec = obs[id] || null;
-    if(fresh){
+    if(newSnapshot){
+      // Старое наблюдение не доказывает присутствие после выгрузки области.
+      if(rec && (!rec.t || now - rec.t > 2000)) rec = null;
       const group = groupOf(c.p.cat);
       const chest = GSLogic.isChestGroup(group);
       let next, seenNow = false;
@@ -1389,14 +1393,8 @@ function updateNear(){
         seenNow = !!m;
         next = GSLogic.observe(rec, seenNow, m ? m.wy : null);
       }
-      // Отдельное доказательство «подошёл вплотную, а сундука нет».
-      if(chest && c.d <= GSLogic.CFG.chestVisitR && !seenNow)
-        next.visitMiss = (rec && rec.visitMiss || 0) + 1;
-      else
-        next.visitMiss = 0;
       next.t = now;
-      if(!sameRec(rec, next) || (rec && rec.visitMiss) !== next.visitMiss ||
-         (rec && rec.sight) !== next.sight){ obs[id] = next; touched = true; }
+      if(!sameRec(rec, next) || (rec && rec.sight) !== next.sight){ obs[id] = next; touched = true; }
       rec = next;
     }
     c.rec = rec;
@@ -1405,17 +1403,15 @@ function updateNear(){
   if(touched) queueObsSave();
   if(learned){ chestIdsDirty = true; saveChestIds(); }
 
-  // Автоотметка. Сундуки идут своим путём: нужен либо доказанный «видели ->
-  // стабильно нет», либо визит вплотную там, где другие сундуки видны.
+  // Автоотметка требует наблюдения объекта до его исчезновения.
   let marked = false;
-  if(fresh) for(const c of cand){
+  if(newSnapshot) for(const c of cand){
     const id = c.p.id;
     if(id == null || collected.has(id)) continue;
     const group = groupOf(c.p.cat);
     let hit;
     if(GSLogic.isChestGroup(group)){
-      hit = GSLogic.canAutoLootChest(c.rec, c.d) ||
-            GSLogic.canVisitEmptyChest(c.rec, c.d, group, chestAreaLive);
+      hit = GSLogic.canAutoLootChest(c.rec, c.d);
     } else {
       hit = GSLogic.canAutoCollect(c.rec, c.d, group);
     }
