@@ -273,5 +273,23 @@ eq(L.catShown(new Set([5]), null, true), true, "неизвестные не за
 eq(L.catShown(new Set([5]), 5, false), true, "известная категория при выключенных неизвестных видна");
 eq(L.catShown(new Set([5]), 6, true), false, "выключенная категория скрыта");
 
+// ---------- квесты ----------
+eq(L.questStateLabel(2), "в процессе", "состояние 2 — в процессе");
+eq(L.questStateLabel(3), "завершён", "состояние 3 — завершён");
+eq(L.questStateLabel(9), "?", "неизвестное состояние — без выдумки");
+eq(L.questStateLabel(null), "?", "нет состояния — без выдумки");
+eq(L.questStep(2302301, 23023), 1, "шаг из configId");
+eq(L.questStep(302014, 3020), 14, "шаг 14 из configId");
+eq(L.questStep(23023, 23023), null, "configId без шага — шаг не выдумываем");
+eq(L.questStep(null, 23023), null, "нет configId — шаг не выдумываем");
+eq(L.questLine({ id: 23023, present: true, config: 2302301, state: 2, finish: [], fail: [] }),
+   "23023 · шаг 1 · в процессе", "строка активного квеста");
+eq(L.questLine({ id: 3020, present: false }), "3020 — не в сцене",
+   "квеста нет в текущей сцене");
+eq(L.questLine({ id: 3020, present: true, config: 302014, state: 2,
+                 finish: [1, 2], fail: [7] }),
+   "3020 · шаг 14 · в процессе · отметки 2 · провалы 1", "отметки прогресса в строке");
+eq(L.questLine(null), null, "нет данных — нет строки");
+
 console.log(`passed ${passed}, failed ${failed}`);
 process.exit(failed ? 1 : 0);

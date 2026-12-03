@@ -127,6 +127,22 @@ class IndexHtmlTest(unittest.TestCase):
         pins_key = pins_key[:pins_key.index("\n}")]
         self.assertIn("filtCats", pins_key)
 
+    def test_quest_panel(self):
+        """Квест идёт отдельным потоком и отдельным файлом, не внутри player.json."""
+        m = re.search(r"const QUEST_POLL_MS\s*= (\d+);", self.html)
+        self.assertIsNotNone(m, "QUEST_POLL_MS не найден")
+        self.assertGreaterEqual(int(m.group(1)), 200, "квест не чаще 5 Гц")
+        self.assertIn("function questLoop(){", self.html)
+        self.assertIn("async function loadQuest(){", self.html)
+        self.assertIn("if(questBusy) return;", self.html)
+        self.assertNotIn("setInterval(loadQuest,", self.html)
+        # форматирование строки квеста живёт в logic.js, а не в разметке
+        self.assertIn("GSLogic.questLine(r)", self.html)
+        self.assertIn("GSLogic.questStateLabel(q.state)", self.html)
+        # панель пересобирается только при изменении данных
+        self.assertIn("if(box.dataset.sig !== sig){", self.html)
+        self.assertNotIn('$("qbox").innerHTML', self.html)
+
     def test_map_tile_pyramid(self):
         """Карта рисуется пирамидой тайлов, а не растяжением одного файла."""
         self.assertIn("const TILE_INDEX = \"tiles/index.json\";", self.html)

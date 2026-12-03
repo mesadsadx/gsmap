@@ -399,6 +399,46 @@
     return { scale: scale, tx0: tx0, tx1: tx1, ty0: ty0, ty1: ty1 };
   }
 
+  // ---- квесты ----
+  // Состояния из дизассемблера QuestState. Живьём видел 0..2: завершённый квест
+  // снимает своего актёра из словаря, поэтому 3/4 остаются непроверенными, пока
+  // их не увидят один раз на экране.
+  const QUEST_STATES = {
+    0: "не выдан", 1: "не начат", 2: "в процессе", 3: "завершён", 4: "провален",
+  };
+
+  function questStateLabel(state) {
+    if (!Number.isInteger(state)) return "?";
+    return Object.prototype.hasOwnProperty.call(QUEST_STATES, state)
+      ? QUEST_STATES[state] : "?";
+  }
+
+  // configId = questId*100 + номер шага. 2302301 при 23023 -> шаг 1.
+  // Если арифметика не сходится, шаг не выдумываем.
+  function questStep(configId, questId) {
+    if (!Number.isInteger(configId) || !Number.isInteger(questId)) return null;
+    if (questId <= 0 || configId < questId * 100) return null;
+    const step = configId - questId * 100;
+    return step >= 0 && step < 100 ? step : null;
+  }
+
+  // Строка для панели. finish/fail — массивы отметок прогресса; семантику
+  // списка (что именно считает игра) ещё не калибровали, поэтому показываем
+  // только количество, а не «2 из 3».
+  function questLine(row) {
+    if (!row || !Number.isInteger(row.id)) return null;
+    if (row.present === false) return row.id + " — не в сцене";
+    const parts = [String(row.id)];
+    const step = questStep(row.config, row.id);
+    if (step !== null) parts.push("шаг " + step);
+    parts.push(questStateLabel(row.state));
+    const marks = Array.isArray(row.finish) ? row.finish.length : 0;
+    if (marks) parts.push("отметки " + marks);
+    const fails = Array.isArray(row.fail) ? row.fail.length : 0;
+    if (fails) parts.push("провалы " + fails);
+    return parts.join(" · ");
+  }
+
   return {
     CFG: CFG,
     TILEP: TILEP,
@@ -407,6 +447,9 @@
     newRecord: newRecord,
     catShown: catShown,
     expectedTypes: expectedTypes,
+    questStateLabel: questStateLabel,
+    questStep: questStep,
+    questLine: questLine,
     isChestGroup: isChestGroup,
     learnChestCid: learnChestCid,
     chestCidKnown: chestCidKnown,

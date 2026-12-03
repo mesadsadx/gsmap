@@ -24,6 +24,10 @@
   #hud b{color:var(--accent);font-weight:600}
   #hud .row{display:flex;justify-content:space-between;gap:14px;color:var(--dim)}
   #hud .row span:last-child{color:var(--fg)}
+  #qbox{margin-top:7px;padding-top:7px;border-top:1px solid var(--line);text-align:left;
+    font-size:11px;color:var(--dim);line-height:1.5;display:none;max-width:260px}
+  #qbox.on{display:block}
+  #qbox .q{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #bar{bottom:12px;left:12px;display:flex;gap:8px;align-items:center;background:var(--panel);
     border:1px solid var(--line);border-radius:9px;padding:7px 10px;backdrop-filter:blur(6px);color:var(--dim)}
   #bar .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--accent);margin-right:5px}
@@ -202,8 +206,10 @@
   <div class="row"><span>метки</span><span id="hmark">0</span></div>
   <div class="row"><span>пины</span><span id="hpins">—</span></div>
   <div class="row"><span>рядом</span><span id="hnear">—</span></div>
+  <div class="row"><span>квест</span><span id="hquest">—</span></div>
   <div class="row"><span>игрок</span><span id="hplay">нет</span></div>
   <div class="row"><span>данные</span><span id="hstat">—</span></div>
+  <div id="qbox"></div>
 </div>
 
 <div id="bar" class="ui">
@@ -229,6 +235,7 @@ const TILE_OVERDRAW = 0.7;                  // перекрытие, чтобы 
 // сам опрос на 120 Гц незачем — это вчетверо больше запросов за ту же картинку.
 const PLAYER_POLL_MS  = 33;
 const MARKERS_POLL_MS = 66;        // ~15 Гц: сущности появляются/исчезают не чаще
+const QUEST_POLL_MS   = 1000;      // 1 Гц: шаг квеста меняется раз в минуты
 const NEAR_MS         = 100;       // 10 Гц: пересчёт «рядом», трейсеров, наблюдений
 
 const cv = document.getElementById("cv");
@@ -1145,6 +1152,73 @@ async function markersLoop(){
   try{ await loadMarkers(); }catch(e){}
   const spent = performance.now() - t0;
   setTimeout(markersLoop, Math.max(20, MARKERS_POLL_MS - spent));
+}
+
+// ---- квест ----
+// quest.json пишет gsmap-live.py отдельным потоком. Здесь только чтение раз в
+// секунду: шаг квеста не меняется чаще, а лишний запрос ничего не даёт.
+let questBusy = false, questTs = 0, questRows = [], questStatus = "";
+
+async function questLoop(){
+  const t0 = performance.now();
+  try{ await loadQuest(); }catch(e){}
+  const spent = performance.now() - t0;
+  setTimeout(questLoop, Math.max(200, QUEST_POLL_MS - spent));
+}
+
+async function loadQuest(){
+  if(questBusy) return;
+  questBusy = true;
+  try{
+    const r = await fetch("quest.json", {cache:"no-store"});
+    if(!r.ok) throw 0;
+    const raw = await r.json();
+    questTs = typeof raw.ts === "number" ? raw.ts : 0;
+    questStatus = raw.status || "";
+    questRows = Array.isArray(raw.tracked) ? raw.tracked : [];
+  }catch(e){
+    // «нет файла» и «файл устарел» — разные вещи: первый случай пишет ридер как
+    // offline, второй виден по ts. Не подменяем одно другим.
+    questRows = [];
+  }finally{ questBusy = false; }
+  renderQuest();
+}
+
+function renderQuest(){
+  const fresh = questStatus && isFresh(questTs);
+  let head = "—";
+  if(!fresh){
+    head = questStatus === "no_container" ? "нет данных" : "offline";
+  } else if(!questRows.length){
+    head = "не отслеживается";
+  } else {
+    // Первый в trackingMainQuestIDList — тот, что ведёт HUD игры.
+    const q = questRows[0];
+    head = q.present === false
+      ? q.id + " · не в сцене"
+      : q.id + " · " + GSLogic.questStateLabel(q.state);
+  }
+  $("hquest").textContent = head;
+
+  const box = $("qbox");
+  if(!fresh || !questRows.length){
+    box.classList.remove("on");
+    return;
+  }
+  const sig = "q:" + questStatus + ":" + JSON.stringify(questRows);
+  if(box.dataset.sig !== sig){
+    box.dataset.sig = sig;
+    box.textContent = "";
+    for(const r of questRows){
+      const line = GSLogic.questLine(r);
+      if(!line) continue;
+      const div = document.createElement("div");
+      div.className = "q";
+      div.textContent = line;
+      box.appendChild(div);
+    }
+  }
+  box.classList.add("on");
 }
 
 async function loadMarkers(){
@@ -2202,6 +2276,7 @@ async function boot(){
     });
     pollLoop();
     markersLoop();
+    questLoop();
   };
   img.onerror = ()=>{ $("load").textContent = "не загрузилась карта: " + src; };
   img.src = src;

@@ -37,7 +37,7 @@ gsmap-live.py — read-only живой ридер мира Genshin 7.2.0.
     python3 gsmap-live.py --once
     python3 gsmap-live.py --loop --interval 0.2
 """
-import argparse, json, math, os, struct, sys, time
+import argparse, json, math, os, struct, sys, tempfile, threading, time
 
 ARENA_SLOT       = 0x586B480
 OFF_INLEVEL      = 0x6DA0
@@ -71,6 +71,36 @@ HOLD_MAX_AGE_S   = 600.0         # дольше — точка с диска у�
 # фантомные метки. Живые аватары всегда рядом — режем по дистанции.
 AVATAR_MAX_DIST  = 500.0
 
+# ---- квесты (снято с живой сборки 2026-12-02) ----
+# QuestProxy этой сборки разложен НЕ по Dump/: _questId живёт на +0x24, а не на
+# +0x100. Сверка: ключ словаря квест-актёров совпал с полем questId у 120 из 120.
+OFF_GLOBAL       = 0x6DA8     # вторая половина реестра менеджеров
+MGR_QUEST        = "ActorManager"
+QUEST_DIC        = 0x30       # ActorManager -> Dictionary<uint, QuestActor>
+DICT_ENTRIES     = 0x30       # Dictionary этой сборки: entries/count сдвинуты
+DICT_COUNT       = 0x38
+ENTRY_STRIDE     = 24
+ENTRY_KEY        = 0x08
+ENTRY_VAL        = 0x10
+ACTOR_QUEST      = 0x118      # QuestActor._quest
+Q_CONFIG_ID      = 0x20       # questId*100 + номер шага
+Q_STATE          = 0x2C       # QuestState; 3/4 удаляют актёра, живьём не встречались
+Q_FINISH         = 0xB0       # DKHEEHDOEIK<uint>: +0x10 UInt32[], +0x18 count
+Q_FAIL           = 0xD0
+Q_STATES         = {0: "none", 1: "unstarted", 2: "unfinished", 3: "finished", 4: "failed"}
+
+# Контейнер сохранений: на него нет ссылок из кучи (живёт только через статику,
+# а static_fields недоступны), поэтому адрес берётся сканом по имени класса.
+ULD_CLASS        = "UserLocalDataItem"
+ULD_TRACKED      = 0xD8       # List<uint> trackingMainQuestIDList — фокус в HUD
+PROGRESS_CLASS   = "DKHEEHDOEIK"
+PROGRESS_ARRAY   = 0x10
+PROGRESS_COUNT   = 0x18
+QUEST_MS         = 1.0        # квесты меняются раз в минуты; 1 Гц с запасом
+QUEST_CACHE      = os.path.join(tempfile.gettempdir(), "gsmap-quest-cache.json")
+QUEST_SCAN_CAP   = 512 << 20  # регионы больше — резервации, там объектов нет
+RICH_MIN         = 8          # столько живых коллекций отличают контейнер от шаблона
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB  = os.path.join(HERE, "web")
 
@@ -102,6 +132,7 @@ class Mem:
     def __init__(self, pid):
         self.pid = pid
         self.f = open(f"/proc/{pid}/mem", "rb", buffering=0)
+        self.fd = self.f.fileno()
         self.base = self._base()
 
     def _base(self):
@@ -111,12 +142,13 @@ class Mem:
         raise RuntimeError("GenshinImpact.exe не найден в maps")
 
     def rd(self, addr, n):
+        # os.pread, а не seek+read: у файла один общий курсор, и поток квестов
+        # сдвигал бы его под основным циклом позиции.
         if not addr or addr < 0x10000:
             return b""
         try:
-            self.f.seek(addr)
-            return self.f.read(n)
-        except (OSError, ValueError):
+            return os.pread(self.fd, n, addr)
+        except (OSError, ValueError, OverflowError):
             return b""
 
     def u64(self, a):
@@ -168,6 +200,50 @@ class Mem:
             e = self.u64(items + ARR_DATA + i * 8)
             if e:
                 out.append(e)
+        return out
+
+    def list_u32(self, lst, cap=4096):
+        """List<uint>: элементы по 4 байта, а не указатели."""
+        items = self.u64(lst + LIST_ITEMS)
+        size = self.i32(lst + LIST_SIZE)
+        if not items or size is None or not (0 <= size <= cap):
+            return []
+        b = self.rd(items + ARR_DATA, size * 4)
+        if len(b) != size * 4:
+            return []
+        return list(struct.unpack("<%dI" % size, b))
+
+    def array_u32(self, arr, cap=4096):
+        """Массив-объект UInt32[]: длина на +0x18, данные на +0x20.
+
+        Это не List<T>: у массива +0x10 — указатель на bounds, а не на элементы,
+        поэтому list_u32 на массиве читает мусор.
+        """
+        size = self.i32(arr + 0x18)
+        if size is None or not (0 <= size <= cap):
+            return []
+        b = self.rd(arr + ARR_DATA, size * 4)
+        if len(b) != size * 4:
+            return []
+        return list(struct.unpack("<%dI" % size, b))
+
+    def dict_pairs(self, dic, cls, cap=4000):
+        """Dictionary<uint, T> этой сборки: entries +0x30, count +0x38, шаг 24.
+
+        Не по Dump/: там entries на +0x18, и на живой памяти это даёт мусорный
+        счётчик (695203840 вместо 388).
+        """
+        entries = self.u64(dic + DICT_ENTRIES)
+        count = self.i32(dic + DICT_COUNT)
+        if not entries or count is None or not (0 <= count <= cap):
+            return []
+        out = []
+        for i in range(count):
+            e = entries + ARR_DATA + i * ENTRY_STRIDE
+            key = self.u32(e + ENTRY_KEY)
+            val = self.u64(e + ENTRY_VAL)
+            if key and val and self.klass_name(val) == cls:
+                out.append((key, val))
         return out
 
 
@@ -443,6 +519,293 @@ def tick(m, want_markers=True):
     return True
 
 
+class QuestWatch:
+    """Фокус квеста в отдельном потоке.
+
+    Скан кучи за контейнером сохранений стоит ~30 с на первый запуск игры.
+    В основном цикле его делать нельзя — маркер игрока замрёт на полминуты.
+    Поэтому поток свой: позиция идёт как шла, а web/quest.json появляется,
+    когда скан закончился. Дальше чтение занимает миллисекунды.
+
+    Поток безопасен: Mem.rd работает через os.pread, курсора у файла нет.
+    """
+
+    def __init__(self, m, pid):
+        self.m = m
+        self.pid = pid
+        self.save = None
+        self.klass = None
+        self._stop = threading.Event()
+        self._thread = None
+
+    # ---- кеш адреса контейнера ----
+    def _starttime(self):
+        """starttime процесса: адреса кучи действительны только внутри него."""
+        try:
+            with open(f"/proc/{self.pid}/stat") as fh:
+                return fh.read().rsplit(") ", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return None
+
+    def _cache_load(self):
+        try:
+            with open(QUEST_CACHE, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if d.get("pid") != self.pid or d.get("start") != self._starttime():
+            return None
+        if not self._verify(d.get("save"), d.get("klass")):
+            return None
+        return d
+
+    def _cache_save(self):
+        try:
+            with open(QUEST_CACHE, "w", encoding="utf-8") as fh:
+                json.dump({"pid": self.pid, "start": self._starttime(),
+                           "klass": self.klass, "save": self.save,
+                           # hint не привязан к запуску: адрес класса стабилен
+                           "hint": self.klass}, fh)
+        except OSError:
+            pass
+
+    def _verify(self, obj, klass):
+        """Адрес из кеша/скана: объект ещё тот, класс тот и данные на месте."""
+        if not obj or not klass:
+            return False
+        m = self.m
+        if m.u64(obj) != klass:
+            return False
+        if m.klass_name(obj) != ULD_CLASS:
+            return False
+        lst = m.u64(obj + ULD_TRACKED)
+        if not lst:
+            return False
+        if m.i32(lst + LIST_SIZE) is None:
+            return False
+        # Пустых шаблонов класса в куче несколько. Настоящий контейнер отличаем
+        # по заполненным полям: у шаблона вокруг ни одной живой коллекции.
+        return self._richness(obj) >= RICH_MIN
+
+    def _klass_ok(self, k, name):
+        return bool(k) and self.m.cstr(self.m.u64(k + KLASS_NAME)) == name
+
+    def _hint_load(self):
+        """Адрес класса из прошлого запуска: у 64-битного зеркала метаданных он
+        стабилен между запусками игры, и поиск по имени (46 с) можно пропустить."""
+        try:
+            with open(QUEST_CACHE, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        k = d.get("hint")
+        return k if isinstance(k, int) and self._klass_ok(k, ULD_CLASS) else None
+
+    def _richness(self, obj):
+        """Сколько полей объекта реально заполнено (0..RICH_MIN+).
+
+        Обход идёт по первым 0x1400 байтам: у шаблона там пусто, у живого
+        контейнера — десятки списков и словарей.
+        """
+        m = self.m
+        score = 0
+        for off in range(0x8, 0x1400, 8):
+            p = m.u64(obj + off)
+            if not p:
+                continue
+            kn = m.klass_name(p)
+            if kn == "List`1":
+                if m.list_u32(p, cap=256):
+                    score += 1
+            elif kn == "Dictionary`2":
+                c = m.i32(p + DICT_COUNT)
+                if c and c < 100000:
+                    score += 1
+            if score >= RICH_MIN:
+                break
+        return score
+
+    # ---- поиск класса и объектов ----
+    def _regions(self):
+        out = []
+        for ln in open(f"/proc/{self.pid}/maps"):
+            p = ln.split()
+            if len(p) < 2:
+                continue
+            a, b = (int(x, 16) for x in p[0].split("-"))
+            out.append((a, b, p[1], p[5] if len(p) > 5 else ""))
+        return out
+
+    def _scan_qword(self, value):
+        """Все адреса, где лежит qword == value (анонимная RW-куча)."""
+        m = self.m
+        needle = struct.pack("<Q", value)
+        hits = []
+        for a, b, perms, path in self._regions():
+            if "rw" not in perms or path.startswith("/") or (b - a) > QUEST_SCAN_CAP:
+                continue
+            off = a
+            while off < b:
+                d = m.rd(off, min(1 << 25, b - off))
+                if len(d) < 8:
+                    break
+                i = d.find(needle)
+                while i != -1:
+                    if i % 8 == 0:
+                        hits.append(off + i)
+                    i = d.find(needle, i + 1)
+                off += len(d) - 7
+        return hits
+
+    def _find_klass(self, name):
+        """klass по имени класса: строка имени -> указатель на неё."""
+        m = self.m
+        needle = name.encode() + b"\0"
+        strs = []
+        for a, b, perms, path in self._regions():
+            if "r" not in perms or (b - a) > (256 << 20):
+                continue
+            d = m.rd(a, b - a)
+            if not d:
+                continue
+            i = d.find(needle)
+            while i != -1:
+                strs.append(a + i)
+                i = d.find(needle, i + 1)
+        best = None
+        # В процессе два зеркала метаданных (64 и 32 бита), и обе структуры
+        # валидны по имени. Живые объекты принадлежат верхней куче — берём
+        # класс с наибольшим адресом.
+        for s in sorted(set(strs), reverse=True)[:6]:
+            for h in self._scan_qword(s):
+                k = h - KLASS_NAME
+                if m.cstr(m.u64(k + KLASS_NAME)) == name:
+                    best = max(best or 0, k)
+        return best
+
+    def _resolve(self):
+        """Найти контейнер сохранений: кеш, иначе скан кучи по имени класса."""
+        d = self._cache_load()
+        if d:
+            self.save, self.klass = d["save"], d["klass"]
+            return True
+        # Адрес класса переживает перезапуск игры — тогда скан по имени не нужен.
+        klass = self._hint_load() or self._find_klass(ULD_CLASS)
+        if not klass:
+            return False
+        m = self.m
+        best, best_score = None, -1
+        for obj in self._scan_qword(klass):
+            if m.klass_name(obj) != ULD_CLASS:
+                continue
+            lst = m.u64(obj + ULD_TRACKED)
+            if not lst:
+                continue
+            tracked = m.list_u32(lst)
+            # Отслеживание весит больше всего: даже пустой контейнер отличается
+            # от шаблона заполненными полями вокруг.
+            score = len(tracked) * 100 + self._richness(obj)
+            if score > best_score or (score == best_score and obj > (best or 0)):
+                best, best_score = obj, score
+        if best is None:
+            return False
+        self.save, self.klass = best, klass
+        self._cache_save()
+        return True
+
+    # ---- чтение ----
+    def _managers(self):
+        m = self.m
+        arena = m.u64(m.base + ARENA_SLOT)
+        out = {}
+        if not arena:
+            return out
+        for off in (OFF_INLEVEL, OFF_GLOBAL):
+            lst = m.u64(arena + off)
+            if not lst:
+                continue
+            for obj in m.list_of(lst):
+                n = m.klass_name(obj)
+                if n:
+                    out.setdefault(n, obj)
+        return out
+
+    def _progress(self, dk):
+        """DKHEEHDOEIK<uint>: массив UInt32[] на +0x10, счётчик на +0x18."""
+        m = self.m
+        if not dk or m.klass_name(dk) != PROGRESS_CLASS:
+            return []
+        arr = m.u64(dk + PROGRESS_ARRAY)
+        n = m.i32(dk + PROGRESS_COUNT)
+        if not arr or n is None or not (0 <= n <= 200):
+            return []
+        return m.array_u32(arr)[:n]
+
+    def read(self):
+        m = self.m
+        tracked = []
+        lst = m.u64(self.save + ULD_TRACKED) if self.save else None
+        if lst:
+            tracked = m.list_u32(lst)
+        # Ключ словаря — это questId; значения — QuestActor'ы текущей сцены.
+        proxies = {}
+        am = self._managers().get(MGR_QUEST)
+        if am:
+            for k, actor in m.dict_pairs(m.u64(am + QUEST_DIC), "QuestActor"):
+                proxies[k] = m.u64(actor + ACTOR_QUEST)
+        rows = []
+        for qid in tracked:
+            q = proxies.get(qid)
+            if not q or m.klass_name(q) != "QuestProxy":
+                rows.append({"id": qid, "present": False})
+                continue
+            rows.append({
+                "id": qid,
+                "present": True,
+                "config": m.u32(q + Q_CONFIG_ID),
+                "state": m.u32(q + Q_STATE),
+                "finish": self._progress(m.u64(q + Q_FINISH)),
+                "fail": self._progress(m.u64(q + Q_FAIL)),
+            })
+        return rows
+
+    def emit(self, status, rows=None):
+        write_json("quest.json", {"ts": now_ms(), "status": status,
+                                  "tracked": rows if rows is not None else []})
+
+    # ---- поток ----
+    def loop(self):
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            ok = False
+            try:
+                if self.save or self._resolve():
+                    self.emit("ok", self.read())
+                    ok = True
+                else:
+                    self.emit("no_container")
+            except (FileNotFoundError, ProcessLookupError):
+                self.emit("offline")
+                return
+            except OSError:
+                self.emit("read_error")
+            except Exception as e:
+                print("quest error:", e, file=sys.stderr)
+            # Скан кучи — 30 с и 5 ГБ чтения. Если контейнера нет, повторять его
+            # раз в секунду нельзя: ждём в десять раз реже, пока мир не появится.
+            dt = (QUEST_MS if ok else 10.0) - (time.monotonic() - t0)
+            if dt > 0:
+                self._stop.wait(dt)
+
+    def start(self):
+        self._thread = threading.Thread(target=self.loop, name="quest", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pid", type=int, help="PID игры; при потере процесса — авто-поиск")
@@ -453,6 +816,7 @@ def main():
     ap.add_argument("--markers-every", type=int, default=0,
                     help="писать markers.json каждый N-й тик (0 = в каждом; "
                          "при 120 Гц ставьте 8…15)")
+    ap.add_argument("--no-quest", action="store_true", help="не читать квесты")
     a = ap.parse_args()
 
     m, pid = open_game(a.pid)
@@ -465,14 +829,28 @@ def main():
         print(f"pid={pid} base=0x{m.base:x}")
         ok = tick(m)
         print("tick:", "ok" if ok else "no world")
+        if not a.no_quest:
+            # В разовом прогоне только кеш: первичный скан — 30 с, это режим --loop.
+            qw = QuestWatch(m, pid)
+            d = qw._cache_load()
+            if d:
+                qw.save, qw.klass = d["save"], d["klass"]
+                for r in qw.read():
+                    print("quest:", r)
+            else:
+                print("quest: адрес контейнера не в кеше (первый скан делает --loop)")
         return
 
+    qw = None
     if m:
         print(f"pid={pid} base=0x{m.base:x}")
     every = max(1, a.markers_every or 1)
     print(f"loop every {a.interval:.4f}s ({1.0 / max(a.interval, 1e-9):.0f} Гц) -> "
           f"{WEB}/player.json"
-          + (f", markers.json каждый {every}-й тик" if every > 1 else ", markers.json"))
+          + (f", markers.json каждый {every}-й тик" if every > 1 else ", markers.json")
+          + ("" if a.no_quest else ", quest.json 1 Гц"))
+    if m and not a.no_quest:
+        qw = QuestWatch(m, pid).start()
 
     # Расписание по монотонному времени: sleep(interval) копил бы отставание,
     # и на 120 Гц оно вылезает уже через секунду.
@@ -486,6 +864,12 @@ def main():
                 time.sleep(max(1.0, a.interval))
                 continue
             print(f"pid={pid} base=0x{m.base:x}")
+            # Поток квестов держал старый дескриптор и старые адреса кучи:
+            # после рестарта игры его надо собрать заново, иначе он мёртв.
+            if qw:
+                qw.stop()
+            if not a.no_quest:
+                qw = QuestWatch(m, pid).start()
 
         try:
             tick(m, want_markers=(i % every == 0))
