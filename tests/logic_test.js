@@ -306,5 +306,37 @@ eq(L.questLine({ id: 3021, present: false, name: "Тайна знойной пу
    "3021 — не в сцене", "без актёра строку не раздуваем");
 eq(L.questLine(null), null, "нет данных — нет строки");
 
+// ---------- следующая цель ----------
+const tgt = (id, d) => ({ p: { id, wx: 0, wz: 0 }, d });
+eq(L.rankTargets([tgt(1, 5), tgt(2, 9), tgt(3, 12)], new Set(), 2)
+     .map(c => c.p.id), [1, 2], "маршрут: ближайшие несобранные, не больше лимита");
+eq(L.rankTargets([tgt(1, 5), tgt(2, 9), tgt(3, 12)], new Set([1]), 2)
+     .map(c => c.p.id), [2, 3], "маршрут: собранное выпадает, следующий поднимается");
+eq(L.rankTargets([tgt(1, 5), tgt(2, 9)], new Set(), 5).length, 2,
+   "маршрут: лимит больше списка — отдаём сколько есть");
+eq(L.rankTargets([tgt(null, 5), { p: null, d: 3 }, tgt(2, 9), null], new Set(), 3)
+     .map(c => c.p.id), [2], "маршрут: без id и без точки — мимо");
+eq(L.rankTargets([tgt(1, NaN), tgt(2, 4)], new Set(), 3).map(c => c.p.id), [2],
+   "маршрут: кривое расстояние — мимо");
+eq(L.rankTargets([tgt(1, -1)], new Set(), 3), [], "маршрут: отрицательное расстояние — мимо");
+eq(L.rankTargets(null, new Set(), 3), [], "маршрут: нет кандидатов — пусто");
+eq(L.rankTargets([tgt(1, 5)], new Set(), 0).length, 1,
+   "маршрут: нулевой лимит трактуем как 1, а не как «ничего»");
+
+// пеленг считается через аффин: единичная матрица -> экранные координаты
+const ident = { a: 1, b: 0, c: 0, d: 0, e: 1, f: 0 };
+eq(Math.round(L.screenAngle(ident, 1, 0)), 0, "пеленг: вправо = 0°");
+eq(Math.round(L.screenAngle(ident, 0, 1)), 90, "пеленг: вниз = 90°");
+eq(Math.round(L.screenAngle(ident, -1, 0)), 180, "пеленг: влево = 180°");
+eq(L.screenAngle(ident, 0, 0), null, "пеленг: нулевой вектор — null");
+eq(L.screenAngle(null, 1, 1), null, "пеленг: без аффина — null");
+eq(L.arrowFor(0), "→", "стрелка: вправо");
+eq(L.arrowFor(90), "↓", "стрелка: вниз");
+eq(L.arrowFor(180), "←", "стрелка: влево");
+eq(L.arrowFor(-90), "↑", "стрелка: вверх, отрицательный угол");
+eq(L.arrowFor(359), "→", "стрелка: 359° заворачивается вправо");
+eq(L.arrowFor(44), "↘", "стрелка: ближайшее из восьми");
+eq(L.arrowFor(NaN), "", "стрелка: нет угла — пусто");
+
 console.log(`passed ${passed}, failed ${failed}`);
 process.exit(failed ? 1 : 0);

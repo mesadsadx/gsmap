@@ -173,6 +173,7 @@
     <label><input type="checkbox" id="l-showunknown" checked> неизвестные объекты <span class="cnt" id="l-unknownts">—</span></label>
     <label><input type="checkbox" id="l-showplayer" checked> игрок</label>
     <label><input type="checkbox" id="l-showcollected" checked> собранные</label>
+    <label><input type="checkbox" id="l-shownext" checked> следующая цель <span class="cnt" id="l-nextnote">—</span></label>
   </div>
   <div class="grp"><b>радиус «рядом», м</b>
     <input id="l-radius" type="number" min="20" max="400" step="10" value="80"
@@ -220,6 +221,7 @@
   <div class="row"><span>метки</span><span id="hmark">0</span></div>
   <div class="row"><span>пины</span><span id="hpins">—</span></div>
   <div class="row"><span>рядом</span><span id="hnear">—</span></div>
+  <div class="row"><span>след</span><span id="hnext">—</span></div>
   <div class="row"><span>квест</span><span id="hquest">—</span></div>
   <div class="row"><span>игрок</span><span id="hplay">нет</span></div>
   <div class="row"><span>данные</span><span id="hstat">—</span></div>
@@ -296,6 +298,10 @@ let pinsVer = 0;                         // счётчик изменений н
 let pinsFirstRun = false;                // в хранилище ещё нет набора пинов
 let nearList = [];                       // [{p, d, present}] рядом с игроком
 let nearRadius = 80;                     // радиус панели «рядом», ед. мира
+let showNext = true;                     // слой «следующая цель»
+const NEXT_N = 3;                        // сколько ближайших несобранных держим
+let nextCand = [];                       // все кандидаты рядом, отсортированы
+let nextList = [];                       // первые NEXT_N несобранных
 let showCollected = true;
 let showUnknown = true;             // живые сущности без wiki-точки (цветы без id, монстры)                // рисовать уже собранные (приглушённо)
 let ptsShown = 0;
@@ -1068,6 +1074,8 @@ function draw(){
   }
   // трейсеры к ближайшим пинам — под игроком, поверх маркеров
   drawTracers();
+  // следующая цель — выше трейсеров: это то, ради чего карта открыта
+  drawNext();
   // player
   if(showPlayer && player){
     const pv = playerSmooth() || player;
@@ -1339,7 +1347,9 @@ function sameRec(a, b){
 }
 
 function updateNear(){
-  if(!playerWorld || !points.length){ nearList = []; return; }
+  if(!playerWorld || !points.length){
+    nearList = []; nextCand = []; updateNext(); return;
+  }
   const pw = playerWorld;
   // наблюдаем шире панели: состояние точки должно обновляться и до того,
   // как она попала в видимый радиус
@@ -1423,6 +1433,104 @@ function updateNear(){
 
   cand.sort((a, b) => a.d - b.d);
   nearList = cand.filter(c => c.d <= nearRadius).slice(0, 40);
+  nextCand = cand;
+  updateNext();
+}
+
+// ---- следующая цель ----
+// Порядок уже задан расстоянием; здесь только выбор и показ. Смысл слоя —
+// убрать «куда дальше»: игрок идёт по карте, а не листает вики.
+function updateNext(){
+  // Фильтр категорий проверяем здесь ещё раз: смена фильтра не ждёт
+  // следующего тика updateNear, а следующий слой должен совпасть с картой.
+  const live = nextCand.filter(c => c && c.p && catOn(c.p.cat));
+  nextList = (playerWorld && showNext)
+    ? GSLogic.rankTargets(live, collected, NEXT_N)
+    : [];
+  renderNext();
+}
+
+function nextLabel(c){
+  const li = labelInfo[c.p.cat] || {};
+  return (groupNames[li.g] || li.n || "точка");
+}
+
+function renderNext(){
+  const box = $("hnext");
+  const note = $("l-nextnote");
+  if(!nextList.length){
+    box.textContent = playerWorld ? (showNext ? "всё собрано рядом" : "слой выкл") : "—";
+    if(note) note.textContent = "0";
+    return;
+  }
+  const c = nextList[0];
+  let arrow = "";
+  const pv = playerSmooth() || player;
+  if(pv && transform){
+    const ang = GSLogic.screenAngle(transform, c.p.wx - pv.wx, c.p.wz - pv.wz);
+    arrow = GSLogic.arrowFor(ang);
+    if(arrow) arrow += " ";
+  }
+  box.textContent = `${arrow}${c.d.toFixed(0)} м · ${nextLabel(c)}`;
+  if(note) note.textContent = String(nextList.length);
+}
+
+// Линия к цели — как трейсер, но отдельным цветом и с номером: первый крупно,
+// остальные приглушённо. За экран цели выносим на край: пропадать им нельзя,
+// иначе слой бесполезен ровно там, где нужен.
+function drawNext(){
+  if(!showNext || !nextList.length || !transform || !player) return;
+  if(!(isFresh(playerTs) && playerStatus === "ok")) return;
+  const pv = playerSmooth() || player;
+  const sp0 = imgToScreen(pv.px, pv.py);
+  const pad = 30;
+
+  for(let i = nextList.length - 1; i >= 0; i--){
+    const c = nextList[i];
+    const q = worldToPixel(c.p.wx, c.p.wz);
+    if(!q) continue;
+    const raw = imgToScreen(q.x, q.y);
+    const off = raw.x < pad || raw.y < pad || raw.x > innerWidth - pad || raw.y > innerHeight - pad;
+    const sp = off ? edgePoint(sp0.x, sp0.y, raw.x, raw.y, pad) : raw;
+    const first = i === 0;
+    const col = first ? "#7de3ff" : "rgba(125,227,255,.5)";
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.setLineDash(first ? [9, 6] : [3, 7]);
+    ctx.lineWidth = first ? 7 : 4;
+    ctx.strokeStyle = "rgba(4,8,13,.9)";
+    ctx.beginPath(); ctx.moveTo(sp0.x, sp0.y); ctx.lineTo(sp.x, sp.y); ctx.stroke();
+    ctx.lineWidth = first ? 3 : 1.6;
+    ctx.strokeStyle = col;
+    if(first){ ctx.shadowColor = col; ctx.shadowBlur = 10; }
+    ctx.beginPath(); ctx.moveTo(sp0.x, sp0.y); ctx.lineTo(sp.x, sp.y); ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, first ? 9 : 6, 0, Math.PI*2);
+    ctx.fillStyle = "rgba(4,8,13,.95)"; ctx.fill();
+    ctx.lineWidth = first ? 3 : 1.6; ctx.strokeStyle = col; ctx.stroke();
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${first ? 12 : 10}px ui-monospace,monospace`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(String(i + 1), sp.x, sp.y + 0.5);
+    ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    ctx.restore();
+
+    if(!first) continue;
+    const lab = `${c.d.toFixed(0)} м · ${nextLabel(c)}`;
+    ctx.font = "bold 13px ui-monospace,monospace";
+    const tw = ctx.measureText(lab).width;
+    const lx = Math.min(Math.max(sp.x + 14, 8), innerWidth - tw - 16);
+    const ly = Math.min(Math.max(sp.y - 16, 18), innerHeight - 10);
+    ctx.fillStyle = "rgba(4,8,13,.96)";
+    ctx.fillRect(lx - 6, ly - 14, tw + 12, 20);
+    ctx.strokeStyle = "#7de3ff"; ctx.lineWidth = 1.5;
+    ctx.strokeRect(lx - 6, ly - 14, tw + 12, 20);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(lab, lx, ly);
+  }
 }
 
 function buildNearRow(p){
@@ -1575,6 +1683,7 @@ function saveCollected(){
   invalidateStatic();
   pinsVer++;
   computeTracers();
+  if(typeof updateNext === "function") updateNext();
   try{ localStorage.setItem(COLLECT_KEY, JSON.stringify([...collected])); }catch(e){}
 }
 
@@ -1589,12 +1698,13 @@ function loadPins(){
     if(typeof o.tracers === "boolean") showTracers = o.tracers;
     if(Number.isFinite(o.count)) tracerMax = Math.max(0, Math.min(10, o.count | 0));
     if(typeof o.show === "boolean") showPins = o.show;
+    if(typeof o.next === "boolean") showNext = o.next;
   }catch(e){}
 }
 function savePins(){
   pinsVer++;
   try{ localStorage.setItem(PIN_KEY, JSON.stringify([...pinnedCats])); }catch(e){}
-  try{ localStorage.setItem(PINOPT_KEY, JSON.stringify({ tracers: showTracers, count: tracerMax, show: showPins })); }catch(e){}
+  try{ localStorage.setItem(PINOPT_KEY, JSON.stringify({ tracers: showTracers, count: tracerMax, show: showPins, next: showNext })); }catch(e){}
 }
 
 // Группы, которые имеет смысл закрепить одним кликом. Имена берутся из
@@ -1822,6 +1932,7 @@ function readCats(){
   }
   buildCatList($("l-catsearch").value||"");
   syncCategoryControls();
+  updateNext();
   draw();
 }
 
@@ -1829,13 +1940,13 @@ $("l-allcats-on").onclick = ()=>{
   filtCats = null;
   setShowUnknown(true);
   buildCatList($("l-catsearch").value||"");
-  syncCategoryControls(); draw();
+  syncCategoryControls(); updateNext(); draw();
 };
 $("l-allcats-off").onclick = ()=>{
   filtCats = new Set();
   setShowUnknown(false);
   buildCatList($("l-catsearch").value||"");
-  syncCategoryControls(); draw();
+  syncCategoryControls(); updateNext(); draw();
 };
 $("l-catsearch").oninput = ()=> buildCatList($("l-catsearch").value||"");
 
@@ -1913,6 +2024,7 @@ function toggleLayers(){
 $("layerbtn").onclick = toggleLayers;
 $("l-showstatic").onchange = e=>{ showStatic = e.target.checked; draw(); };
 $("l-showlive").onchange   = e=>{ showLive = e.target.checked; draw(); };
+$("l-shownext").onchange   = e=>{ showNext = e.target.checked; savePins(); updateNext(); draw(); };
 $("l-showunknown").onchange = e=>{ setShowUnknown(e.target.checked); };
 $("l-showplayer").onchange = e=>{ showPlayer = e.target.checked; draw(); };
 $("l-showcollected").onchange = e=>{ showCollected = e.target.checked; draw(); };
@@ -2259,6 +2371,7 @@ async function boot(){
     loadObs();
     $("l-showpins").checked = showPins;
     $("l-showtracers").checked = showTracers;
+    $("l-shownext").checked = showNext;
     $("l-tracern").value = tracerMax;
     renderPinPresets();
     try{ const saved=JSON.parse(localStorage.getItem(CALIB_KEY)||"[]"); if(Array.isArray(saved)) calib.pts=saved; }catch(e){}

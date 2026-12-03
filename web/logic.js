@@ -442,9 +442,53 @@
     return parts.join(" · ");
   }
 
+  // ---- следующая цель ----
+  // Маршрут по несобранному. Кандидаты приходят уже отсортированными по
+  // расстоянию (это делает updateNear), поэтому здесь только отсев: нет id —
+  // точку нельзя отличить от соседки, «собрано» — мимо, кривое расстояние —
+  // мимо. Никакой собственной сортировки: два разных порядка в одном файле
+  // всегда расходятся.
+  function rankTargets(cands, collected, limit) {
+    const out = [];
+    const cap = Number.isInteger(limit) && limit > 0 ? limit : 1;
+    if (!Array.isArray(cands)) return out;
+    for (const c of cands) {
+      if (!c || !c.p) continue;
+      if (!Number.isInteger(c.p.id)) continue;
+      if (collected && collected.has(c.p.id)) continue;
+      if (!Number.isFinite(c.d) || c.d < 0) continue;
+      out.push(c);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  // Пеленг на цель в экранных градусах: 0 — вправо, 90 — вниз. Через линейную
+  // часть аффина, как screenDir, поэтому верно после любой калибровки.
+  function screenAngle(t, dx, dz) {
+    if (!t || !Number.isFinite(dx) || !Number.isFinite(dz)) return null;
+    const x = t.a * dx + t.b * dz;
+    const y = t.d * dx + t.e * dz;
+    if (!(Math.abs(x) > 1e-12) && !(Math.abs(y) > 1e-12)) return null;
+    return Math.atan2(y, x) * 180 / Math.PI;
+  }
+
+  // Восемь направлений — этого хватает, чтобы понять «цель слева позади»,
+  // и не нужен ни вращающийся компас, ни расчёт курса игрока.
+  const ARROWS = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
+
+  function arrowFor(deg) {
+    if (!Number.isFinite(deg)) return "";
+    const a = ((deg % 360) + 360) % 360;
+    return ARROWS[Math.round(a / 45) % 8];
+  }
+
   return {
     CFG: CFG,
     TILEP: TILEP,
+    rankTargets: rankTargets,
+    screenAngle: screenAngle,
+    arrowFor: arrowFor,
     GROUP_TYPES: GROUP_TYPES,
     AUTO_GROUPS: AUTO_GROUPS,
     newRecord: newRecord,

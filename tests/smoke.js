@@ -586,6 +586,7 @@ async function main() {
   console.log("rows:", rows,
               "| pins:", probe("pinsShown"),
               "| tracers:", probe("tracers.length"),
+              "| next:", probe("nextList.length"),
               "| tiles:", probe("tilesShown"),
               "| cached:", probe("tileCache.size"),
               "| queue:", probe("tileQueue.length"));
