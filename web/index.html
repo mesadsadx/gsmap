@@ -300,6 +300,7 @@ let nearList = [];                       // [{p, d, present}] рядом с иг
 let nearRadius = 80;                     // радиус панели «рядом», ед. мира
 let showNext = true;                     // слой «следующая цель»
 const NEXT_N = 3;                        // сколько ближайших несобранных держим
+const NEXT_R = 250;                      // отдельный радиус поиска цели, ед. мира
 let nextCand = [];                       // все кандидаты рядом, отсортированы
 let nextList = [];                       // первые NEXT_N несобранных
 let showCollected = true;
@@ -1433,8 +1434,35 @@ function updateNear(){
 
   cand.sort((a, b) => a.d - b.d);
   nearList = cand.filter(c => c.d <= nearRadius).slice(0, 40);
-  nextCand = cand;
+  // Кандидаты для «следующей цели» собираем отдельно и шире: панель «рядом»
+  // работает вплотную, а маршрут должен вести и за 200 м. Здесь нет поиска
+  // совпадений по маркерам — только расстояние, поэтому широкий радиус дёшев.
+  nextCand = collectUpcoming(pw, NEXT_R);
   updateNext();
+}
+
+// Ближайшие несобранные точки в радиусе R. Без наблюдений и без автоотметки:
+// это отдельный, дешёвый обход — иначе NEXT_R стоил бы как updateNear.
+function collectUpcoming(pw, R){
+  const out = [];
+  const R2 = R * R;
+  const x0 = Math.floor((pw.wx - R) / GRID_CELL), x1 = Math.floor((pw.wx + R) / GRID_CELL);
+  const z0 = Math.floor((pw.wz - R) / GRID_CELL), z1 = Math.floor((pw.wz + R) / GRID_CELL);
+  for(let cx = x0; cx <= x1; cx++){
+    for(let cz = z0; cz <= z1; cz++){
+      const cell = grid.get(gkey(cx, cz));
+      if(!cell) continue;
+      for(const p of cell){
+        if(p.id == null || collected.has(p.id)) continue;
+        if(!catOn(p.cat)) continue;
+        const dx = p.wx - pw.wx, dz = p.wz - pw.wz;
+        const d2 = dx*dx + dz*dz;
+        if(d2 <= R2) out.push({ p, d: Math.sqrt(d2) });
+      }
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
 }
 
 // ---- следующая цель ----
@@ -1459,7 +1487,8 @@ function renderNext(){
   const box = $("hnext");
   const note = $("l-nextnote");
   if(!nextList.length){
-    box.textContent = playerWorld ? (showNext ? "всё собрано рядом" : "слой выкл") : "—";
+    box.textContent = playerWorld
+      ? (showNext ? `всё собрано в ${NEXT_R} м` : "слой выкл") : "—";
     if(note) note.textContent = "0";
     return;
   }
